@@ -180,6 +180,12 @@ const ffmpegBin = () => [FFMPEG, '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffm
 const hasFfmpeg = () => spawnSync(ffmpegBin(), ['-version'], { stdio: 'ignore', windowsHide: true, timeout: 5000 }).status === 0;
 // The programs are attached once to a release tagged "ffmpeg" (a pre-release, so it is never "the latest").
 const FFMPEG_URL = () => `${REPO}/download/ffmpeg/ffmpeg-${ownTarget()}${process.platform === 'win32' ? '.exe' : ''}`;
+const FFMPEG_SHA256 = {
+  'linux-arm64': '626f805548e49f0b266c5442d813fd504df50468be4ac99ad199e9e1bb21dd08',
+  'linux-x64': 'ee482cdae52fca46fb42a38c5fd54b1cc506a2648251acbd062b6d175cffe12c',
+  'macos-arm64': '9008e1776e4d377d59c039acae4d6bcf74d9992cfe1296caa5e4706557218ae8',
+  'windows-x64': 'c9562c961a54ee42279c9e64b00f6c44544814c47e60ac0b2ce2633be1e2e807',
+};
 let ffmpegFetch = null;
 
 function getFfmpeg() {
@@ -189,9 +195,12 @@ function getFfmpeg() {
     try {
       const res = await fetch(FFMPEG_URL(), { signal: AbortSignal.timeout(10 * 60000) });
       if (!res.ok) return false;
+      const data = Buffer.from(await res.arrayBuffer());
+      // Only the exact program that was published is ever run.
+      if (nodeCrypto.createHash('sha256').update(data).digest('hex') !== FFMPEG_SHA256[ownTarget()]) return false;
       fs.mkdirSync(path.dirname(FFMPEG), { recursive: true });
       const tmp = FFMPEG + '.part';
-      fs.writeFileSync(tmp, Buffer.from(await res.arrayBuffer()), { mode: 0o755 });
+      fs.writeFileSync(tmp, data, { mode: 0o755 });
       fs.renameSync(tmp, FFMPEG);
       return hasFfmpeg();
     } catch {
