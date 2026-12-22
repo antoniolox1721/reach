@@ -8,10 +8,10 @@ Replace `YOUR_DASHBOARD_ADDRESS` with the address from your dashboard's join lin
 
 ### Install with curl
 
-Needs a release that includes `reach-dashboard-macos-arm64`.
+Installs version 0.5.2.
 
 ```sh
-curl -fsSL https://github.com/antoniolox1721/reach/releases/latest/download/reach-dashboard-macos-arm64 -o reach-setup && chmod +x reach-setup && ./reach-setup join YOUR_DASHBOARD_ADDRESS; rm -f reach-setup
+curl -fsSL https://github.com/antoniolox1721/reach/releases/download/v0.5.2/reach-dashboard-macos-arm64 -o reach-setup && chmod +x reach-setup && ./reach-setup join YOUR_DASHBOARD_ADDRESS; rm -f reach-setup
 ```
 
 ### Build it yourself
@@ -19,7 +19,7 @@ curl -fsSL https://github.com/antoniolox1721/reach/releases/latest/download/reac
 If the release has no Mac file, build on the Mac. Needs git and Node 22.
 
 ```sh
-git clone https://github.com/antoniolox1721/reach.git
+git clone --branch v0.5.2 https://github.com/antoniolox1721/reach.git
 cd reach
 npm ci && node build.mjs
 ./dist/reach-dashboard-macos-arm64 join YOUR_DASHBOARD_ADDRESS
@@ -29,7 +29,7 @@ To add your build to a release so that `curl` works (needs `gh`, logged in, and 
 
 ```sh
 node build.mjs --smoke   # stop any reach already running first: this uses port 7788
-gh release upload vX.Y.Z dist/reach-dashboard-macos-arm64
+gh release upload v0.5.2 dist/reach-dashboard-macos-arm64
 ```
 
 ### Full Disk Access
