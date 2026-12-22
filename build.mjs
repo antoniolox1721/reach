@@ -24,7 +24,8 @@ if (process.argv.includes('--smoke')) {
   const address = Buffer.from(await webcrypto.subtle.exportKey('raw', pair.publicKey)).toString('base64url');
   const home = fs.mkdtempSync(path.join((await import('node:os')).tmpdir(), 'reach-smoke-'));
   const env = { ...process.env, REACH_HOME: home, REACH_RUN_NAME: 'reach-smoke', REACH_NO_TRAY: '1' };
-  const installed = path.join(home, 'bin', process.platform === 'win32' ? 'reach.exe' : 'reach');
+  // On a Mac the installed program lives inside the app bundle.
+  const installed = process.platform === 'darwin' ? path.join(home, 'Reach.app', 'Contents', 'MacOS', 'reach') : path.join(home, 'bin', process.platform === 'win32' ? 'reach.exe' : 'reach');
   const run = (file, args) => execFileSync(file, args, { env, encoding: 'utf8' });
   const ping = () => fetch('http://127.0.0.1:7788/api/ping').then((r) => r.json(), () => null);
   try {

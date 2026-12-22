@@ -19,6 +19,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reach-test-'));
 const work = path.join(tmp, 'work');
 fs.mkdirSync(work);
 const win = process.platform === 'win32';
+// Where a client installs itself (inside an app bundle on a Mac).
+const installedIn = (home) => (process.platform === 'darwin' ? path.join(home, 'Reach.app', 'Contents', 'MacOS', 'reach') : path.join(home, 'bin', win ? 'reach.exe' : 'reach'));
 const BIN = process.env.REACH_BIN && path.resolve(process.env.REACH_BIN);
 const PORT = 7790 + Math.floor(Math.random() * 100);
 const children = [];
@@ -293,7 +295,7 @@ if (BIN)
     const sh = (file, args) => new Promise((r) => { const c = spawn(file, args, { env, stdio: 'ignore' }); c.on('close', r); });
     const ping = () => fetch(`http://127.0.0.1:${sport}/api/ping`).then((r) => r.json(), () => null);
     const startup = () => (win ? spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'reach-selftest']).stdout.toString() : fs.existsSync(path.join(os.homedir(), '.config/autostart/reach-selftest.desktop')) ? fs.readFileSync(path.join(os.homedir(), '.config/autostart/reach-selftest.desktop'), 'utf8') : '');
-    const installed = path.join(home, 'bin', win ? 'reach.exe' : 'reach');
+    const installed = installedIn(home);
     try {
       assert.equal(await sh(exe, ['--name', 'background box', '--port', String(sport)]), 0, 'the program returns at once');
       assert.equal((await ping())?.clientOnly, true, 'the background client is running');
@@ -321,7 +323,7 @@ if (BIN)
     const sport = PORT + 3;
     const env = { ...process.env, REACH_HOME: path.join(tmp, 'home8'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1' };
     const sh = (file, args) => new Promise((r) => spawn(file, args, { env, stdio: 'ignore' }).on('close', r));
-    const installed = path.join(tmp, 'home8', 'bin', win ? 'reach.exe' : 'reach');
+    const installed = installedIn(path.join(tmp, 'home8'));
     try {
       assert.equal(await sh(BIN, ['join', pub, '--name', 'joined box', '--port', String(sport)]), 0);
       await until(() => online('joined box'), 'joined machine online');
@@ -353,7 +355,7 @@ if (BIN)
     await new Promise((r) => releases.listen(sport + 1, '127.0.0.1', r));
     const env = { ...process.env, REACH_HOME: path.join(tmp, 'home9'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: `http://127.0.0.1:${sport + 1}`, REACH_UPDATE_FIRST: '2000', REACH_UPDATE_EVERY: '4000' };
     const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
-    const installed = path.join(tmp, 'home9', 'bin', win ? 'reach.exe' : 'reach');
+    const installed = installedIn(path.join(tmp, 'home9'));
     const version = async () => (await ctl.call(online('update box').id, 'info')).r.version;
     try {
       assert.equal(await sh(BIN, ['join', pub, '--name', 'update box', '--port', String(sport)]), 0);
@@ -460,7 +462,7 @@ const background = async (home, sport, name, extra, fn, broken = false) => {
   const releases = await fakeReleases(sport + 1, broken);
   const env = { ...process.env, REACH_HOME: path.join(tmp, home), REACH_SERVICE_PORT: String(sport), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: releases.url, ...extra };
   const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
-  const installed = path.join(tmp, home, 'bin', win ? 'reach.exe' : 'reach');
+  const installed = installedIn(path.join(tmp, home));
   try {
     assert.equal(await sh(BIN, ['join', pub, '--name', name]), 0);
     await until(() => online(name), 'background client online');
