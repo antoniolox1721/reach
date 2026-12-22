@@ -61,6 +61,14 @@ const collect = async (job, agent = id) => {
   return { text, code };
 };
 
+// A stand-in ffmpeg that writes tiny "JPEG" frames (FF D8 .. FF D9) until it is killed.
+const fakeBin = path.join(tmp, 'fakebin');
+if (!win) {
+  fs.mkdirSync(fakeBin);
+  fs.writeFileSync(path.join(fakeBin, 'ffmpeg'), '#!/bin/sh\n[ "$1" = -version ] && exit 0\necho $$ > "' + path.join(tmp, 'ffmpeg.pid') + '"\nwhile :; do printf \'\\377\\330frame\\377\\331\'; sleep 0.1; done\n', { mode: 0o755 });
+  process.env.PATH = fakeBin + path.delimiter + process.env.PATH;
+}
+
 step('a client appears on the dashboard', async () => {
   fs.mkdirSync(path.join(tmp, 'home'));
   fs.writeFileSync(path.join(tmp, 'home', 'config.json'), JSON.stringify({ dpub: pub }));
@@ -175,6 +183,20 @@ step('a goodbye left by the connection a client did not keep does not make it lo
   await ctl.link.publish(`${ctl.base}/who`, async () => new Uint8Array(0), 0);
   await until(() => online('test box'), 'the client announcing itself again');
 });
+
+if (!win)
+  step('watching the screen streams frames until cancelled, and stops the capture', async () => {
+    const frames = [];
+    const res = await ctl.call(id, 'watch', { src: 'screen' }, null, { keep: true, onEv: (h, b) => h.seq !== undefined && frames.push(Buffer.from(b)) });
+    await until(() => frames.length >= 3, 'frames');
+    assert.deepEqual([...frames[0]], [0xff, 0xd8, ...Buffer.from('frame'), 0xff, 0xd9]);
+    const pid = Number(fs.readFileSync(path.join(tmp, 'ffmpeg.pid'), 'utf8'));
+    await ctl.call(id, 'ack', { x: res.id });
+    await ctl.call(id, 'cancel', { x: res.id });
+    res.done();
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'ffmpeg to be stopped', 5000);
+    await assert.rejects(ctl.call(id, 'watch', { src: 'nope' }), /Unknown source/);
+  });
 
 step('saved scripts persist on the machine', async () => {
   await ctl.call(id, 'scripts.set', { scripts: [{ name: 'hello', cmd: 'echo hi', cwd: work }] });

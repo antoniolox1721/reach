@@ -591,35 +591,38 @@ const latestRelease = () =>
 
 // Opening a machine that is behind the newest release brings it up to date, once per visit. Newer clients do
 // it themselves when asked; older ones on a Mac or Linux are sent the install line through their terminal.
-async function autoUpdate(m, info) {
+async function autoUpdate(m, info, force = false) {
   const version = await latestRelease();
   if (!version || !info.version || !newer(version, info.version)) return;
   const key = `reach.updated.${m.id}.${version}`;
   try {
-    if (sessionStorage.getItem(key)) return;
+    if (!force && sessionStorage.getItem(key)) return;
     sessionStorage.setItem(key, '1');
   } catch {}
   if (!newer('0.4.0', info.version)) {
     await ctl.call(m.id, 'update');
-    return toast(`${m.name} is updating itself to version ${version}.`);
+    return toast(`${m.name} is updating itself to version ${version}.`), true;
   }
   const target = targetOf(info);
-  if (!target) return toast(`${m.name} runs an older version (${info.version}). Run the new client program on it once; from then on it updates by itself.`);
+  if (!target) return toast(`${m.name} runs an older version (${info.version}). Run the new client program on it once; from then on it updates by itself.`), true;
   await ctl.call(m.id, 'exec', { cmd: updateCommand(target, ctl.pub, secret.broker || ''), cwd: info.home });
   toast(`Updating ${m.name} to version ${version}. It comes back in a moment.`);
+  return true;
 }
 
 function closeMachine() {
   current?.term.unwatch?.();
+  current?.stopWatch?.();
   current = null;
   showMachines();
 }
 
 function showMachine() {
+  current.stopWatch?.();
   screen = 'machine';
   setHeader(current.name, true);
   const body = h('div', { class: 'tab' });
-  const tabs = ['files', 'terminal', 'scripts'].map((t) =>
+  const tabs = ['files', 'terminal', 'scripts', 'watch'].map((t) =>
     h(
       'button',
       {
@@ -637,7 +640,7 @@ function showMachine() {
     current.info.fda === false &&
     h('div', { class: 'notice small' }, 'This Mac asks on its own screen before reach may open Desktop, Documents, Downloads or external disks, and waits there for an answer. To stop that for good, once at the Mac: System Settings › Privacy & Security › Full Disk Access › add ', h('code', null, '~/.reach/bin/reach'), ', then restart the Mac.');
   view.replaceChildren(h('div', { class: 'tabs', role: 'tablist' }, tabs), notice || '', body);
-  ({ files: renderFiles, terminal: renderTerminal, scripts: renderScripts })[current.tab](body);
+  ({ files: renderFiles, terminal: renderTerminal, scripts: renderScripts, watch: renderWatch })[current.tab](body);
 }
 
 const call = (op, a, body, opts) => ctl.call(current.id, op, a, body, opts);
@@ -1239,6 +1242,60 @@ function renderTerminal(body) {
   );
   t.onchange();
   t.log.scrollTop = t.log.scrollHeight;
+}
+
+// ---------- watch: live screen or camera, as a stream of JPEG frames ----------
+
+function renderWatch(body) {
+  const me = current;
+  const img = h('img', { class: 'live', alt: '' });
+  const note = h('div', { class: 'empty' }, 'Pick what to watch. It needs ffmpeg on that machine, and its screen or camera is shown here while this tab stays open.');
+  let url;
+  let live = null; // { id, done, timer } of the running stream
+  const stop = (msg) => {
+    me.stopWatch = null;
+    if (live) {
+      clearInterval(live.timer);
+      call('cancel', { x: live.id }).catch(() => {});
+      live.done();
+      live = null;
+    }
+    if (msg) {
+      img.removeAttribute('src');
+      note.textContent = msg;
+    }
+  };
+  const start = async (src) => {
+    stop();
+    const mine = (me.stopWatch = () => stop());
+    note.textContent = 'Starting…';
+    try {
+      const res = await call('watch', { src }, null, {
+        keep: true,
+        timeout: 180000,
+        onEv: (ev, frame) => {
+          if (ev.end) return void (note.textContent = ev.end);
+          note.textContent = '';
+          const next = URL.createObjectURL(new Blob([frame], { type: 'image/jpeg' }));
+          img.src = next;
+          if (url) URL.revokeObjectURL(url);
+          url = next;
+        },
+      });
+      // Left the tab, or picked the other source, while it was starting.
+      if (me.stopWatch !== mine) return void (call('cancel', { x: res.id }).catch(() => {}), res.done());
+      live = { id: res.id, done: res.done, timer: setInterval(() => call('ack', { x: res.id }).catch(() => {}), 4000) };
+    } catch (e) {
+      if (me.stopWatch === mine) note.textContent = e.message;
+    }
+  };
+  // Watching lives in the client program, so a machine that has not updated yet cannot do it.
+  const old = !me.info.version || newer('0.5.0', me.info.version);
+  if (old) note.textContent = `This machine runs an older version (${me.info.version || 'unknown'}) that cannot be watched. Update it, then open the machine again.`;
+  body.append(
+    h('div', { class: 'bar' }, h('button', { disabled: old, onclick: () => start('screen') }, 'Screen'), h('button', { disabled: old, onclick: () => start('camera') }, 'Camera'), h('button', { class: 'ghost', onclick: () => stop('Stopped.') }, 'Stop'), old && h('button', { class: 'primary', onclick: () => autoUpdate(me, me.info, true).then((r) => r || toast('No newer release is published yet.'), fail) }, 'Update now')),
+    h('div', { class: 'list' }, note, img)
+  );
 }
 
 // ---------- scripts ----------

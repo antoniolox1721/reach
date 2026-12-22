@@ -212,3 +212,6 @@ canvas.qr { border-radius: 10px; max-width: 100%; height: auto; }
   .toast, .steps { animation: arrive .16s ease-out; }
   @keyframes arrive { from { opacity: 0; transform: translateY(-4px); } }
 }
+
+img.live { display: block; max-width: 100%; margin: 0 auto; border-radius: 6px; }
+img.live:not([src]) { display: none; }

@@ -25,7 +25,12 @@ if (PACKED) {
 const HOME_DIR = process.env.REACH_HOME || path.join(os.homedir(), '.reach');
 const CONFIG = path.join(HOME_DIR, 'config.json');
 // Where the program installs the copy of itself that runs in the background and at startup.
-const INSTALLED = path.join(HOME_DIR, 'bin', process.platform === 'win32' ? 'reach.exe' : 'reach');
+// On a Mac the program lives inside a small app bundle: macOS only asks for, and remembers, camera and screen
+// permissions for something that has an Info.plist.
+const MAC = process.platform === 'darwin';
+const APP = path.join(HOME_DIR, 'Reach.app');
+const INSTALLED = MAC ? path.join(APP, 'Contents', 'MacOS', 'reach') : path.join(HOME_DIR, 'bin', process.platform === 'win32' ? 'reach.exe' : 'reach');
+const AGENT_LABEL = `com.${process.env.REACH_RUN_NAME || 'reach'}.client`;
 const RUN_NAME = process.env.REACH_RUN_NAME || 'reach';
 const REPO = process.env.REACH_RELEASES || 'https://github.com/antoniolox1721/reach/releases';
 const RELEASES = REPO + '/latest/download/';
@@ -163,6 +168,126 @@ class Reply {
     this.r = r;
     this.body = body;
   }
+}
+
+const JPEG_END = Buffer.from([0xff, 0xd9]);
+
+// ---------- ffmpeg: grabs the screen and camera. Fetched once into ~/.reach/bin when the machine has none. ----------
+
+const FFMPEG = path.join(HOME_DIR, 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+// A background service on a Mac does not see Homebrew in its PATH.
+const ffmpegBin = () => [FFMPEG, '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'].find((f) => fs.existsSync(f)) || 'ffmpeg';
+const hasFfmpeg = () => spawnSync(ffmpegBin(), ['-version'], { stdio: 'ignore', windowsHide: true, timeout: 5000 }).status === 0;
+// The programs are attached once to a release tagged "ffmpeg" (a pre-release, so it is never "the latest").
+const FFMPEG_URL = () => `${REPO}/download/ffmpeg/ffmpeg-${ownTarget()}${process.platform === 'win32' ? '.exe' : ''}`;
+let ffmpegFetch = null;
+
+function getFfmpeg() {
+  if (hasFfmpeg()) return Promise.resolve(true);
+  if (!PACKED) return Promise.resolve(false);
+  return (ffmpegFetch ??= (async () => {
+    try {
+      const res = await fetch(FFMPEG_URL(), { signal: AbortSignal.timeout(10 * 60000) });
+      if (!res.ok) return false;
+      fs.mkdirSync(path.dirname(FFMPEG), { recursive: true });
+      const tmp = FFMPEG + '.part';
+      fs.writeFileSync(tmp, Buffer.from(await res.arrayBuffer()), { mode: 0o755 });
+      fs.renameSync(tmp, FFMPEG);
+      return hasFfmpeg();
+    } catch {
+      return false;
+    } finally {
+      ffmpegFetch = null;
+    }
+  })());
+}
+
+// ---------- Mac app bundle ----------
+
+const PLIST = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.reach.client</string>
+<key>CFBundleName</key><string>Reach</string>
+<key>CFBundleExecutable</key><string>reach</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+<key>NSCameraUsageDescription</key><string>Reach shows this Mac's camera on your dashboard when you ask it to.</string>
+<key>NSMicrophoneUsageDescription</key><string>Reach needs this to open the camera.</string>
+</dict></plist>
+`;
+
+// Signs the app with a certificate made once on this Mac, so every later version counts as the same app to macOS
+// and keeps the permissions it was given. If that does not work, an ad-hoc signature still lets it run
+// (macOS then asks for the permissions again after an update).
+function signApp() {
+  const sec = (...a) => spawnSync('security', a, { stdio: 'ignore' });
+  const keychain = path.join(HOME_DIR, 'reach-sign.keychain-db');
+  const name = 'Reach Local Signing';
+  try {
+    if (!fs.existsSync(keychain)) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reach-sign-'));
+      try {
+        fs.writeFileSync(path.join(dir, 'c.cnf'), `[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=${name}\n[ext]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n`);
+        const ssl = (...a) => spawnSync('openssl', a, { cwd: dir, stdio: 'ignore' });
+        ssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'k.pem', '-out', 'c.pem', '-days', '7300', '-config', 'c.cnf');
+        ssl('pkcs12', '-export', '-inkey', 'k.pem', '-in', 'c.pem', '-out', 'id.p12', '-passout', 'pass:reach');
+        sec('create-keychain', '-p', '', keychain);
+        sec('set-keychain-settings', keychain);
+        sec('unlock-keychain', '-p', '', keychain);
+        sec('import', path.join(dir, 'id.p12'), '-k', keychain, '-P', 'reach', '-T', '/usr/bin/codesign');
+        sec('set-key-partition-list', '-S', 'apple-tool:,apple:', '-s', '-k', '', keychain);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } else sec('unlock-keychain', '-p', '', keychain);
+  } catch {}
+  const sign = (id, extra = []) => spawnSync('codesign', ['--force', '--sign', id, ...extra, '--identifier', 'com.reach.client', APP], { stdio: 'ignore' }).status === 0;
+  return sign(name, ['--keychain', keychain]) || sign('-');
+}
+
+// Puts the Info.plist in the app and signs it. Call after the program inside it was written or replaced.
+function prepareApp() {
+  if (!MAC) return;
+  fs.writeFileSync(path.join(APP, 'Contents', 'Info.plist'), PLIST);
+  signApp();
+}
+
+// Run once, from the background service, right after install: the questions macOS asks about the camera and the
+// screen appear now, while someone is at the Mac, and each is answered once. Then the service restarts so that
+// the screen permission takes effect.
+async function askMacPermissions(cfg) {
+  cfg.macPerms = 'done';
+  saveConfig(cfg);
+  if (!(await getFfmpeg())) return;
+  const once = (src) =>
+    new Promise((resolve) => {
+      const c = spawn(ffmpegBin(), ffmpegArgs(src, 1), { stdio: 'ignore' });
+      const t = setTimeout(() => c.kill(), 120000);
+      c.on('close', () => (clearTimeout(t), resolve()));
+      c.on('error', resolve);
+    });
+  await once('camera');
+  await once('screen');
+  spawn('launchctl', ['kickstart', '-k', `gui/${os.userInfo().uid}/${AGENT_LABEL}`], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+}
+
+// The ffmpeg command line that grabs the screen or the first camera of this machine as a stream of JPEGs.
+function ffmpegArgs(src, frames = 0) {
+  const p = process.platform;
+  let input;
+  if (src === 'screen') {
+    input = { linux: ['-f', 'x11grab', '-framerate', '5', '-i', process.env.DISPLAY || ':0'], win32: ['-f', 'gdigrab', '-framerate', '5', '-i', 'desktop'], darwin: ['-f', 'avfoundation', '-framerate', '5', '-capture_cursor', '1', '-i', 'Capture screen 0'] }[p];
+  } else if (p === 'win32') {
+    const list = spawnSync(ffmpegBin(), ['-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], { encoding: 'utf8', windowsHide: true });
+    const cam = /"([^"]+)" \(video\)/.exec((list.stderr || '') + (list.stdout || ''));
+    if (!cam) throw new Error('No camera found on this machine.');
+    input = ['-f', 'dshow', '-i', 'video=' + cam[1]];
+  } else {
+    input = { linux: ['-f', 'v4l2', '-i', '/dev/video0'], darwin: ['-f', 'avfoundation', '-framerate', '30', '-i', '0'] }[p];
+  }
+  if (!input) throw new Error('Watching the ' + src + ' is not supported on ' + p + '.');
+  return ['-loglevel', 'error', ...input, '-an', '-vf', "fps=5,scale='min(960,iw)':-2", '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', '8', ...(frames ? ['-frames:v', String(frames)] : []), '-f', 'image2pipe', 'pipe:1'];
 }
 
 async function startClient(cfg) {
@@ -342,6 +467,49 @@ async function startClient(cfg) {
       const r = reads.get(x);
       if (r) r.cancelled = true;
       r?.wake?.();
+      r?.kill?.();
+    },
+
+    // Live screen or camera: ffmpeg writes MJPEG, each frame goes to the dashboard as an 'ev'. Frames are dropped
+    // (never queued) when the relay is behind. The dashboard's 'ack' every few seconds keeps it alive.
+    // ponytail: needs ffmpeg installed; ~5 fps JPEG over the relay, WebRTC if real video is ever needed.
+    async watch({ src }, _body, ctx) {
+      if (src !== 'screen' && src !== 'camera') throw new Error('Unknown source: ' + src);
+      if (!(await getFfmpeg())) throw new Error('ffmpeg is not installed on this machine.');
+      const child = spawn(ffmpegBin(), ffmpegArgs(src), { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      const x = { touched: Date.now(), kill: () => child.kill('SIGKILL') };
+      reads.set(ctx.id, x);
+      const dog = setInterval(() => Date.now() - x.touched > 20000 && x.kill(), 5000);
+      console.log(new Date().toLocaleTimeString() + `  ${src} is being watched from the dashboard`);
+      let buf = Buffer.alloc(0);
+      let seq = 0;
+      let err = '';
+      let started = false;
+      return new Promise((resolve, reject) => {
+        const end = (why) => {
+          if (!reads.delete(ctx.id)) return;
+          clearInterval(dog);
+          x.kill();
+          if (started) ctx.ev({ end: why }).catch(() => {});
+          else reject(new Error(why));
+        };
+        child.stderr.on('data', (d) => (err = (err + d).slice(-400)));
+        child.on('error', (e) => end(e.code === 'ENOENT' ? 'ffmpeg is not installed on this machine.' : e.message));
+        child.on('close', () => end('The ' + src + ' stopped: ' + (err.trim().split('\n').pop() || 'ffmpeg exited') + (MAC ? ' On this Mac, allow Reach under System Settings > Privacy & Security > ' + (src === 'camera' ? 'Camera' : 'Screen Recording') + '.' : '')));
+        child.stdout.on('data', (d) => {
+          buf = Buffer.concat([buf, d]);
+          // FF D9 only occurs as the end of a JPEG: inside the data a 0xFF byte is always followed by 00.
+          for (let i; (i = buf.indexOf(JPEG_END)) >= 0; ) {
+            const frame = buf.subarray(0, i + 2);
+            buf = buf.subarray(i + 2);
+            if (!started) {
+              started = true;
+              resolve({ src });
+            }
+            if (link.unacked <= 2) ctx.ev({ seq: seq++ }, frame).catch(() => {});
+          }
+        });
+      });
     },
 
     async wopen({ path: p }) {
@@ -574,6 +742,7 @@ async function startClient(cfg) {
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const j of jobs.values()) if (j.running) killJob(j);
+      for (const r of reads.values()) r.kill?.();
       await Promise.race([link.publish(T.hello, () => hello('bye'), 0).catch(() => {}), new Promise((r) => setTimeout(r, 300))]);
       link.close();
     },
@@ -806,10 +975,11 @@ function install() {
   const tmp = INSTALLED + '.new';
   fs.writeFileSync(tmp, windowless(fs.readFileSync(process.execPath)), { mode: 0o755 });
   fs.renameSync(tmp, INSTALLED);
+  prepareApp();
 }
 
 const autostartFile = path.join(os.homedir(), '.config', 'autostart', RUN_NAME + '.desktop');
-const launchAgent = path.join(os.homedir(), 'Library', 'LaunchAgents', `com.${RUN_NAME}.client.plist`);
+const launchAgent = path.join(os.homedir(), 'Library', 'LaunchAgents', AGENT_LABEL + '.plist');
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 
 function setAutostart(on, port) {
@@ -973,6 +1143,7 @@ async function fetchUpdate(stamp, skip) {
     fs.renameSync(old, INSTALLED);
     throw e;
   }
+  prepareApp();
   return latest;
 }
 
@@ -1003,6 +1174,7 @@ async function main() {
     if (stamp) throw new Error('This client program already belongs to a dashboard. Just run it.');
     cfg.dpub = checkPublic(rest[1]);
     cfg.disabled = false;
+    if (MAC && cfg.macPerms !== 'done') cfg.macPerms = 'ask';
   }
   if (cfg.dpub) checkPublic(cfg.dpub);
   saveConfig(cfg);
@@ -1045,6 +1217,8 @@ async function main() {
     await stopService(servicePort);
     install();
     if (cfg.autostart !== false) setAutostart(true, servicePort);
+    if (!hasFfmpeg()) console.log('Getting the helper that lets the dashboard show this computer\'s screen and camera...');
+    await getFfmpeg();
     const ping = async (tries) => {
       for (let i = 0; i < tries && !(await local(servicePort, 'ping'))?.reach; i++) await sleep(250);
       return !!(await local(servicePort, 'ping'))?.reach;
@@ -1057,11 +1231,26 @@ async function main() {
     if (!(await local(servicePort, 'ping'))?.reach) throw new Error('reach did not start in the background. Try again with --foreground to see why.');
     console.log(`"${cfg.name}" is on your dashboard. reach keeps running in the background and starts with the computer.`);
     if (process.platform !== 'win32') console.log(`\nStop it with:           "${INSTALLED}" stop\nNo longer at startup:   "${INSTALLED}" autostart off`);
+    if (MAC && cfg.macPerms === 'ask') console.log('\nmacOS will now ask twice on this Mac\'s screen, for the camera and then for screen recording.\nClick Allow both times. It only asks once.');
     if (process.platform === 'darwin' && process.stdout.isTTY && !fullDiskAccess()) macAccessHelp(cfg.dpub);
     return;
   }
 
   const background = !!flags.background;
+  if (MAC && PACKED && background && cfg.dpub) {
+    // A version from before the app bundle runs from ~/.reach/bin: move into the app.
+    if (path.resolve(process.execPath) !== INSTALLED) {
+      install();
+      cfg.macPerms = 'ask';
+      saveConfig(cfg);
+      if (cfg.autostart !== false) setAutostart(true, servicePort);
+      spawn(INSTALLED, ['--background', '--port', String(servicePort)], { detached: true, stdio: 'ignore' }).unref();
+      process.exit(0);
+    }
+    // Started some other way than by the startup service (an update does): hand over to it, so that macOS
+    // sees the app started the way it will be after a restart.
+    if (process.env.XPC_SERVICE_NAME !== AGENT_LABEL && cfg.autostart !== false && hasAutostart() && startLaunchAgent()) process.exit(0);
+  }
   // If the background client already runs on this computer, the dashboard program must not start a second one.
   const serviceRunning = cmd === 'up' && !stamp && !background && !!(await local(SERVICE_DEFAULT, 'ping'))?.reach;
   const url = `http://127.0.0.1:${port}/`;
@@ -1118,6 +1307,7 @@ async function main() {
 
   if (background) {
     const server = await serveDashboard(cfg, servicePort, state);
+    if (MAC && cfg.macPerms === 'ask' && process.env.XPC_SERVICE_NAME === AGENT_LABEL) setTimeout(() => askMacPermissions(cfg).catch(() => {}), 3000);
     if (PACKED && path.resolve(process.execPath) === INSTALLED) {
       for (const left of ['.old', '.bad']) fs.rm(INSTALLED + left, { force: true }, () => {});
       const start = () => spawn(INSTALLED, ['--background', '--port', String(servicePort)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
@@ -1151,6 +1341,7 @@ async function main() {
             fs.rmSync(INSTALLED + '.bad', { force: true });
             fs.renameSync(INSTALLED, INSTALLED + '.bad');
             fs.renameSync(INSTALLED + '.old', INSTALLED);
+            prepareApp();
             start();
           }
           process.exit(0);
