@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  # Builds and uploads the version in package.json again, e.g. when one platform's build did not get a runner.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -24,6 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; build=true
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then tag="v$(node -p "require('./package.json').version")"; build=true
           else
             tag="v$(node -p "require('./package.json').version")"
             if gh release view "$tag" >/dev/null 2>&1; then build=false; echo "::notice::$tag is already released; bump version in package.json to ship this commit to clients."; else build=true; fi
@@ -36,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-14]
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
