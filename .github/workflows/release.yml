@@ -26,7 +26,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; build=true
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then tag="v$(node -p "require('./package.json').version")"; build=true
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Manual runs are only allowed from main."; exit 1; }
+            tag="v$(node -p "require('./package.json').version")"; build=true
           else
             tag="v$(node -p "require('./package.json').version")"
             if gh release view "$tag" >/dev/null 2>&1; then build=false; echo "::notice::$tag is already released; bump version in package.json to ship this commit to clients."; else build=true; fi
@@ -43,6 +45,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A manual run rebuilds exactly what was released, not whatever main holds now.
+          ref: ${{ github.event_name == 'workflow_dispatch' && needs.meta.outputs.tag || '' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
