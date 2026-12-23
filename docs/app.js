@@ -1,8 +1,7 @@
-import { Controller, parseLink, newSecret, pairOffer, normalizePairCode, joinCommand, updateCommand, targetOf, newer, b64u } from './core.js';
+import { Controller, parseLink, newSecret, pairOffer, normalizePairCode, joinCommand, updateCommand, targetOf, newer, lockKey, unlockKey } from './core.js';
 
 const VAULT = 'reach.vault2';
 const PAGES = 'https://antoniolox1721.github.io/reach/';
-const PBKDF2_ITERATIONS = 600000;
 const MAX_OPEN = 2 * 1024 * 1024;
 const MAX_TERM = 300000;
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
@@ -44,29 +43,8 @@ const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString([], { dateStyle: 'shor
 
 // ---------- password vault: the key is stored only encrypted with the device password ----------
 
-async function passwordKey(password, salt, iterations) {
-  const base = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-}
-
-async function saveVault(password, secret) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const k = await passwordKey(password, salt, PBKDF2_ITERATIONS);
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, te.encode(JSON.stringify(secret))));
-  localStorage.setItem(VAULT, JSON.stringify({ v: 1, iter: PBKDF2_ITERATIONS, salt: b64u.enc(salt), iv: b64u.enc(iv), ct: b64u.enc(ct) }));
-}
-
-async function openVault(password) {
-  const v = JSON.parse(localStorage.getItem(VAULT));
-  const k = await passwordKey(password, b64u.dec(v.salt), v.iter);
-  try {
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64u.dec(v.iv) }, k, b64u.dec(v.ct));
-    return JSON.parse(new TextDecoder().decode(plain));
-  } catch {
-    throw new Error('Wrong password.');
-  }
-}
+const saveVault = async (password, secret) => localStorage.setItem(VAULT, JSON.stringify(await lockKey(password, secret)));
+const openVault = (password) => unlockKey(password, JSON.parse(localStorage.getItem(VAULT)));
 
 // ---------- app state ----------
 
@@ -543,14 +521,24 @@ function showAdd() {
           'Scan a code with the phone',
           h('p', null, 'The code contains your dashboard key. Do not let anyone else see or photograph it.'),
           h('button', { onclick: showPhoneLink }, 'Show the code')
+        ),
+        choice(
+          '>_',
+          'Use it from a terminal',
+          'Run commands and copy files from your own terminal',
+          h('p', null, 'In a terminal on your computer run "reach login" and paste this key when it asks. From then on "reach machines", "reach run", "reach get" and "reach put" work there.'),
+          h('p', null, 'Whoever has this key controls all your machines. Paste it nowhere else.'),
+          copyButton(dashboardLink(), 'Copied. Paste it into "reach login".')
         )
       )
     )
   );
 }
 
+const dashboardLink = () => PAGES + '#' + new URLSearchParams({ k: secret.key, ...(secret.broker ? { b: secret.broker } : {}) });
+
 function showPhoneLink() {
-  const link = PAGES + '#' + new URLSearchParams({ k: secret.key, ...(secret.broker ? { b: secret.broker } : {}) });
+  const link = dashboardLink();
   const before = document.activeElement;
   const close = () => {
     overlay.remove();

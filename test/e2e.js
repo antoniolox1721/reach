@@ -72,8 +72,10 @@ if (mac) {
   noAccess.HOME = path.join(tmp, 'machome');
   fs.mkdirSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), { recursive: true });
   fs.chmodSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), 0);
-  // macOS keeps the list of keychains here.
+  // Like every Mac it has a keychain of its own on the list of keychains, which macOS keeps in Preferences.
   fs.mkdirSync(path.join(noAccess.HOME, 'Library', 'Preferences'));
+  const own = path.join(noAccess.HOME, 'login.keychain-db');
+  for (const a of [['create-keychain', '-p', '', own], ['list-keychains', '-d', 'user', '-s', own]]) spawnSync('security', a, { env: { ...process.env, ...noAccess } });
 }
 // macOS ties the permissions a program was given to its signature.
 const signatureHolds = (installed) => {
@@ -236,6 +238,91 @@ if (!win)
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'ffmpeg to be stopped', 5000);
     await assert.rejects(ctl.call(id, 'watch', { src: 'nope' }), /Unknown source/);
   });
+
+step('from a terminal: log in, list machines, run a command, copy files both ways', async () => {
+  const cli = (args, { input, ...env } = {}) =>
+    new Promise((done) => {
+      const c = reach(args, 'home-cli', { env: { REACH_PASSWORD: 'correct horse', ...env } });
+      let out = '', err = '';
+      c.stdout.on('data', (d) => (out += d));
+      c.stderr.on('data', (d) => (err += d));
+      c.on('close', (code) => done({ code, out, err }));
+      c.stdin.end(input || '');
+    });
+  assert.match((await cli(['machines'])).err, /reach login/, 'says what to do first');
+  const link = 'https://example.test/#k=' + secret;
+  assert.match((await cli(['login'], { input: `${link}\ncorrect horse\nother horse\n` })).err, /not the same/);
+  assert.match((await cli(['login'], { input: `https://example.test/#p=${pub}\n` })).err, /needs the dashboard key/);
+  const login = await cli(['login'], { input: `${link}\ncorrect horse\ncorrect horse\n` });
+  assert.equal(login.code, 0, login.err);
+  assert.match(login.out, /test box +\S+ +online/);
+  const vault = fs.readFileSync(path.join(tmp, 'home-cli', 'dashboard.json'), 'utf8');
+  assert.ok(!vault.includes(secret) && !login.out.includes(secret) && !login.err.includes(secret), 'the key is never stored or shown in the clear');
+  if (!win) assert.equal(fs.statSync(path.join(tmp, 'home-cli', 'dashboard.json')).mode & 0o77, 0);
+  fs.writeFileSync(path.join(work, 'from there.txt'), 'olá');
+  const here = path.join(tmp, 'here');
+  fs.mkdirSync(here);
+  fs.writeFileSync(path.join(here, 'big.bin'), nodeCrypto.randomBytes(300001));
+  const [wrong, ran, usage, missing, got, sent, gone] = await Promise.all([
+    cli(['machines'], { REACH_PASSWORD: 'wrong' }),
+    cli(['run', 'TEST BOX', 'echo one&& echo two&& exit 7']),
+    cli(['get', 'no-machine-here']),
+    cli(['get', 'test box:' + path.join(work, 'missing.txt'), here]),
+    cli(['get', 'test box:' + path.join(work, 'from there.txt'), here]),
+    cli(['put', path.join(here, 'big.bin'), 'test box:' + work]),
+    cli(['run', 'nobody', 'echo x']),
+  ]);
+  assert.match(wrong.err, /Wrong password/);
+  assert.equal(ran.code, 7, ran.err);
+  assert.equal(ran.out.replaceAll('\r\n', '\n'), 'one\ntwo\n');
+  assert.match(usage.err, /Usage: reach get/);
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /ENOENT/);
+  assert.equal(got.code, 0, got.err);
+  assert.equal(fs.readFileSync(path.join(here, 'from there.txt'), 'utf8'), 'olá');
+  assert.equal(sent.code, 0, sent.err);
+  assert.ok(fs.readFileSync(path.join(work, 'big.bin')).equals(fs.readFileSync(path.join(here, 'big.bin'))));
+  assert.match(gone.err, /No machine called "nobody"/);
+  assert.deepEqual(fs.readdirSync(here).filter((n) => n.endsWith('.part')), [], 'nothing half-copied is left');
+  const long = await cli(['run', 'test box', win ? 'for /l %i in (1,1,20000) do @echo %i' : 'seq 20000']);
+  assert.equal(long.out.replaceAll('\r\n', '\n'), Array.from({ length: 20000 }, (_, i) => i + 1 + '\n').join(''), 'long output arrives complete');
+  if (process.platform === 'linux') {
+    // In a real terminal: the password question first, then what is typed goes to the program over there.
+    const typed = async (cmd, when, keys) => {
+      const c = spawn('script', ['-qec', `'${BIN || process.execPath}' ${BIN ? '' : `'${path.join(root, 'reach.js')}'`} run 'test box' '${cmd}'`, '/dev/null'], { env: { ...process.env, REACH_HOME: path.join(tmp, 'home-cli'), REACH_PASSWORD: '' } });
+      children.push(c);
+      let out = '';
+      c.stdout.on('data', (d) => (out += d));
+      const ended = new Promise((r) => c.on('close', r));
+      await until(() => out.includes('Password: '), 'password question');
+      c.stdin.write('correct horse\r');
+      await until(() => out.includes(when), 'the program over there');
+      c.stdin.write(keys);
+      const code = await ended;
+      assert.ok(!out.includes('correct horse'), 'the password is not shown');
+      return { code, out };
+    };
+    const [asked, stopped] = await Promise.all([typed('printf "name? "; read n; echo "got $n"; exit 5', 'name? ', 'bob\r'), typed('echo ready; sleep 60; echo not-interrupted', 'ready', '\x03')]);
+    assert.equal(asked.code, 5);
+    assert.match(asked.out, /got bob/);
+    assert.equal(stopped.code, 130);
+    assert.doesNotMatch(stopped.out, /not-interrupted/);
+  }
+  assert.equal((await cli(['logout'])).code, 0);
+  assert.ok(!fs.existsSync(path.join(tmp, 'home-cli', 'dashboard.json')));
+});
+
+step('machine names and machine:file are read safely', async () => {
+  const { pick, split } = await import('../remote.js');
+  const list = ['MacBook de Ana', 'PC', 'PC do Rui'].map((name) => ({ name }));
+  assert.equal(pick(list, 'macbook de ana').name, 'MacBook de Ana');
+  assert.equal(pick(list, 'ana').name, 'MacBook de Ana');
+  assert.equal(pick(list, 'pc').name, 'PC', 'an exact name wins');
+  assert.throws(() => pick([list[1], list[2]], 'p'), /more than one/);
+  assert.equal(pick(list, 'zé'), undefined);
+  assert.deepEqual(split('PC:C:\\x\\y.txt', 'u'), ['PC', 'C:\\x\\y.txt']);
+  assert.throws(() => split(':x', 'usage'), /usage/);
+});
 
 step('saved scripts persist on the machine', async () => {
   await ctl.call(id, 'scripts.set', { scripts: [{ name: 'hello', cmd: 'echo hi', cwd: work }] });
