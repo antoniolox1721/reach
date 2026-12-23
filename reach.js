@@ -30,6 +30,9 @@ const CONFIG = path.join(HOME_DIR, 'config.json');
 const MAC = process.platform === 'darwin';
 const APP = path.join(HOME_DIR, 'Reach.app');
 const INSTALLED = MAC ? path.join(APP, 'Contents', 'MacOS', 'reach') : path.join(HOME_DIR, 'bin', process.platform === 'win32' ? 'reach.exe' : 'reach');
+// The program an update replaced is kept next to the new one, but never inside a Mac's app: it would be signed as a
+// part of it, and removing it later would break the signature.
+const SPARE = MAC ? path.join(HOME_DIR, 'reach') : INSTALLED;
 const AGENT_LABEL = `com.${process.env.REACH_RUN_NAME || 'reach'}.client`;
 const RUN_NAME = process.env.REACH_RUN_NAME || 'reach';
 const REPO = process.env.REACH_RELEASES || 'https://github.com/antoniolox1721/reach/releases';
@@ -151,9 +154,12 @@ function fullDiskAccess() {
   }
 }
 
-// Whether commands can be given a real terminal on this machine (Linux, through the "script" tool).
+// Whether commands can be given a real terminal on this machine, through the "script" tool. Every Mac has one.
 let ptyTool;
-const hasPty = () => (ptyTool ??= process.platform === 'linux' && spawnSync('script', ['--version'], { stdio: 'ignore' }).status === 0);
+const hasPty = () => (ptyTool ??= MAC || (process.platform === 'linux' && spawnSync('script', ['--version'], { stdio: 'ignore' }).status === 0));
+// Apple's "script" refuses the socket that node uses for a program's input, so "cat" hands it over through a pipe.
+// $0 is the shell and $1 the command. -l: a login shell, so that the PATH set up in .zprofile (Homebrew) counts.
+const MAC_PTY = '{ cat <&3 2>/dev/null & } 3<&0 | exec /usr/bin/script -q /dev/null "$0" -lc "$1"';
 // Inside a terminal, programs such as git would otherwise wait in a pager for keys nobody can press.
 const PTY_ENV = { TERM: 'dumb', PAGER: 'cat', GIT_PAGER: 'cat', SYSTEMD_PAGER: '' };
 // A terminal made this way starts with no size, which makes shells cut their lines short.
@@ -252,7 +258,16 @@ function signApp() {
     } else sec('unlock-keychain', '-p', '', keychain);
   } catch {}
   const sign = (id, extra = []) => spawnSync('codesign', ['--force', '--sign', id, ...extra, '--identifier', 'com.reach.client', APP], { stdio: 'ignore' }).status === 0;
-  return sign(name, ['--keychain', keychain]) || sign('-');
+  // codesign only finds the certificate in a keychain that is on the user's search list, so it is there while signing.
+  const list = spawnSync('security', ['list-keychains', '-d', 'user'], { encoding: 'utf8' });
+  const before = [...String(list.stdout).matchAll(/"(.+)"/g)].map((m) => m[1]);
+  const added = list.status === 0 && !before.includes(keychain);
+  if (added) sec('list-keychains', '-d', 'user', '-s', ...before, keychain);
+  try {
+    return sign(name) || sign('-');
+  } finally {
+    if (added) sec('list-keychains', '-d', 'user', '-s', ...before);
+  }
 }
 
 // Puts the Info.plist in the app and signs it. Call after the program inside it was written or replaced.
@@ -369,6 +384,17 @@ async function startClient(cfg) {
     },
   });
   timers.push(setInterval(() => announce(true), 20000));
+  // A laptop that slept holds a connection that looks fine but is dead (node's own timers were frozen too,
+  // so mqtt's keepalive did not notice). A clock that jumped much further than this ran means we just woke up:
+  // check the connection right away instead of waiting for mqtt's own keepalive to eventually catch it.
+  let lastTick = Date.now();
+  timers.push(
+    setInterval(() => {
+      const now = Date.now();
+      if (now - lastTick > 20000) link.check(T.who);
+      lastTick = now;
+    }, 5000)
+  );
 
   const resolveP = (p) => {
     if (!p) return os.homedir();
@@ -593,6 +619,7 @@ async function startClient(cfg) {
       if (!selfUpdate) throw new Error('This machine was not installed as a background client, so it cannot update itself.');
       // Otherwise the dashboard would be told an update started that the choice saved here never lets happen.
       if (loadConfig().autoupdate === false) throw new Error('Updates are turned off on this machine ("reach autoupdate on" turns them on).');
+      if (MAC && fullDiskAccess()) throw new Error('This Mac has Full Disk Access, which an update could take away, so it does not update itself. Run the install line on it again.');
       selfUpdate();
       return { started: true };
     },
@@ -634,6 +661,9 @@ async function startClient(cfg) {
       // Switch the console to UTF-8 first, then hand the command to a second cmd.exe through a
       // delayed-expansion variable so the outer shell never re-parses the user's quotes or operators.
       child = spawn('cmd.exe', ['/v:on', '/d', '/s', '/c', '"chcp 65001>nul & cmd.exe /d /s /c "!REACH_CMD!""'], { cwd, windowsVerbatimArguments: true, windowsHide: true, env: { ...process.env, WSL_UTF8: '1', REACH_CMD: run } });
+    } else if (MAC) {
+      pty = true;
+      child = spawn('/bin/sh', ['-c', MAC_PTY, process.env.SHELL || '/bin/sh', PTY_SIZE + '\n' + cmd], { cwd, detached: true, env: { ...process.env, ...PTY_ENV } });
     } else if (hasPty()) {
       pty = true;
       child = spawn('script', ['-qfec', PTY_SIZE + '\n' + cmd, '/dev/null'], { cwd, detached: true, env: { ...process.env, ...PTY_ENV } });
@@ -838,7 +868,7 @@ function serveDashboard(cfg, port, state) {
 
   const api = async (req, res, url) => {
     const name = url.pathname.slice(5);
-    if (name === 'ping') return json(res, 200, { reach: PKG.version, clientOnly: !!state.clientOnly });
+    if (name === 'ping') return json(res, 200, { reach: PKG.version, clientOnly: !!state.clientOnly, fda: fullDiskAccess() });
     if (state.clientOnly && name !== 'quit') return json(res, 404, { error: 'not found' });
     if (name === 'client' && req.method === 'GET') {
       // The page starts this as a normal download. It returns a program that holds no secret.
@@ -1024,16 +1054,15 @@ function startLaunchAgent() {
 
 // Shown once, while someone is still sitting at the Mac: the one permission that stops macOS from asking
 // on this Mac's screen each time the dashboard opens a protected folder.
-function macAccessHelp(dpub) {
+function macAccessHelp() {
   console.log(`\nOne more step, so that this Mac never asks for permission on its screen while you are away:
   1. System Settings is opening at Privacy & Security > Full Disk Access.
-  2. Drag the file "reach" from the Finder window that is opening into that list, and switch it on.
-     (Or press + there, then Cmd+Shift+G, and type: ${INSTALLED})
-  3. Paste this line here so that it takes effect:
-       "${INSTALLED}" join ${dpub}
+  2. Drag "Reach" from the Finder window that is opening into that list, and switch it on.
+     (Or press + there, then Cmd+Shift+G, and type: ${APP})
+  3. Come back here and press Enter. reach restarts so that it takes effect.
 Without this, macOS shows a question on this Mac's screen the first time the dashboard opens
 Desktop, Documents, Downloads or an external disk, and waits there for an answer.`);
-  for (const args of [['x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'], ['-R', INSTALLED]]) {
+  for (const args of [['x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'], ['-R', APP]]) {
     try {
       spawn('open', args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
     } catch {}
@@ -1143,7 +1172,7 @@ async function fetchUpdate(stamp, skip) {
     return null;
   }
   // A running program can be renamed but not overwritten.
-  const old = INSTALLED + '.old';
+  const old = SPARE + '.old';
   fs.rmSync(old, { force: true });
   fs.renameSync(INSTALLED, old);
   try {
@@ -1232,16 +1261,28 @@ async function main() {
       for (let i = 0; i < tries && !(await local(servicePort, 'ping'))?.reach; i++) await sleep(250);
       return !!(await local(servicePort, 'ping'))?.reach;
     };
-    // On a Mac the startup service starts it, so that macOS sees the same program now as after a restart
-    // and a permission given to it once keeps counting.
-    const viaService = process.platform === 'darwin' && cfg.autostart !== false && startLaunchAgent() && (await ping(20));
-    if (!viaService) spawn(INSTALLED, ['--background', '--fresh', '--port', String(servicePort)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    await ping(60);
+    const startService = async () => {
+      // On a Mac the startup service starts it, so that macOS sees the same program now as after a restart
+      // and a permission given to it once keeps counting.
+      const viaService = process.platform === 'darwin' && cfg.autostart !== false && startLaunchAgent() && (await ping(20));
+      if (!viaService) spawn(INSTALLED, ['--background', '--fresh', '--port', String(servicePort)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      await ping(60);
+    };
+    await startService();
     if (!(await local(servicePort, 'ping'))?.reach) throw new Error('reach did not start in the background. Try again with --foreground to see why.');
     console.log(`"${cfg.name}" is on your dashboard. reach keeps running in the background and starts with the computer.`);
     if (process.platform !== 'win32') console.log(`\nStop it with:           "${INSTALLED}" stop\nNo longer at startup:   "${INSTALLED}" autostart off`);
     if (MAC && cfg.macPerms === 'ask') console.log('\nmacOS will now ask twice on this Mac\'s screen, for the camera and then for screen recording.\nClick Allow both times. It only asks once.');
-    if (process.platform === 'darwin' && process.stdout.isTTY && !fullDiskAccess()) macAccessHelp(cfg.dpub);
+    // Asked of the background client: this program would only see what the Terminal it runs in is allowed.
+    const access = async () => (await local(servicePort, 'ping'))?.fda;
+    if (MAC && process.stdin.isTTY && process.stdout.isTTY && (await access()) === false) {
+      macAccessHelp();
+      await new Promise((r) => process.stdin.once('data', r).once('end', r));
+      process.stdin.pause();
+      await stopService(servicePort);
+      await startService();
+      console.log((await access()) ? 'Full Disk Access is on. All set.' : 'Full Disk Access is still off. reach works without it; run the same command again to retry.');
+    }
     return;
   }
 
@@ -1255,6 +1296,11 @@ async function main() {
       if (cfg.autostart !== false) setAutostart(true, servicePort);
       spawn(INSTALLED, ['--background', '--port', String(servicePort)], { detached: true, stdio: 'ignore' }).unref();
       process.exit(0);
+    }
+    // Versions up to 0.5.2 left the replaced program inside the app when they updated to this one.
+    if (fs.existsSync(INSTALLED + '.old')) {
+      fs.rmSync(INSTALLED + '.old', { force: true });
+      prepareApp();
     }
     // Started some other way than by the startup service (an update does): hand over to it, so that macOS
     // sees the app started the way it will be after a restart.
@@ -1318,7 +1364,7 @@ async function main() {
     const server = await serveDashboard(cfg, servicePort, state);
     if (MAC && cfg.macPerms === 'ask' && process.env.XPC_SERVICE_NAME === AGENT_LABEL) setTimeout(() => askMacPermissions(cfg).catch(() => {}), 3000);
     if (PACKED && path.resolve(process.execPath) === INSTALLED) {
-      for (const left of ['.old', '.bad']) fs.rm(INSTALLED + left, { force: true }, () => {});
+      for (const left of ['.old', '.bad']) fs.rm(SPARE + left, { force: true }, () => {});
       const start = () => spawn(INSTALLED, ['--background', '--port', String(servicePort)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
       let updating = false;
       // Set once the new program is in place: a later check then only restarts. Fetching again would move the
@@ -1347,9 +1393,9 @@ async function main() {
           if (!up) {
             cfg.badUpdate = staged;
             saveConfig(cfg);
-            fs.rmSync(INSTALLED + '.bad', { force: true });
-            fs.renameSync(INSTALLED, INSTALLED + '.bad');
-            fs.renameSync(INSTALLED + '.old', INSTALLED);
+            fs.rmSync(SPARE + '.bad', { force: true });
+            fs.renameSync(INSTALLED, SPARE + '.bad');
+            fs.renameSync(SPARE + '.old', INSTALLED);
             prepareApp();
             start();
           }

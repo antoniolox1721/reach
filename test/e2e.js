@@ -15,14 +15,16 @@ if (!globalThis.crypto) globalThis.crypto = nodeCrypto.webcrypto;
 const { Controller, newSecret, publicOf, fleetBase, channelKey, seal, pairOffer, updateCommand, DEFAULT_BROKER } = await import('../docs/core.js');
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reach-test-'));
+// The real path: a Mac's temporary folder is a link, and the program compares where it runs from.
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reach-test-')));
 const work = path.join(tmp, 'work');
 fs.mkdirSync(work);
 const win = process.platform === 'win32';
+const mac = process.platform === 'darwin';
 // Where a client installs itself (inside an app bundle on a Mac).
 const installedIn = (home) => (process.platform === 'darwin' ? path.join(home, 'Reach.app', 'Contents', 'MacOS', 'reach') : path.join(home, 'bin', win ? 'reach.exe' : 'reach'));
 const BIN = process.env.REACH_BIN && path.resolve(process.env.REACH_BIN);
-const PORT = 7790 + Math.floor(Math.random() * 100);
+const PORT = Number(process.env.REACH_TEST_PORT) || 7790 + Math.floor(Math.random() * 100);
 const children = [];
 const reach = (args, home, opts = {}) => {
   // A real background client may be running on this computer; keep the test's programs from deferring to it.
@@ -47,6 +49,38 @@ const local = (method, url, headers = {}, body) =>
     req.on('error', reject);
     req.end(body ? JSON.stringify(body) : undefined);
   });
+
+// A Mac does not run a program that was changed after it was signed.
+const signed = (program) => {
+  if (!mac) return program;
+  const file = path.join(tmp, 'to-sign');
+  fs.writeFileSync(file, program, { mode: 0o755 });
+  assert.equal(spawnSync('codesign', ['--force', '--sign', '-', file]).status, 0, 'signed again');
+  return fs.readFileSync(file);
+};
+
+// A Mac's startup service would not see the test's environment, so there the client is started without it.
+const noService = (home) => {
+  if (!mac) return;
+  fs.mkdirSync(path.join(tmp, home), { recursive: true });
+  fs.writeFileSync(path.join(tmp, home, 'config.json'), JSON.stringify({ autostart: false }));
+};
+// A Mac with Full Disk Access does not update itself, and a test computer may have it. This home folder refuses
+// what a Mac without it would refuse.
+const noAccess = {};
+if (mac) {
+  noAccess.HOME = path.join(tmp, 'machome');
+  fs.mkdirSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), { recursive: true });
+  fs.chmodSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), 0);
+}
+// macOS ties the permissions a program was given to its signature.
+const signatureHolds = (installed) => {
+  if (!mac) return;
+  const v = spawnSync('codesign', ['--verify', '--strict', path.resolve(installed, '../../..')], { encoding: 'utf8' });
+  assert.equal(v.status, 0, 'the app signature still holds: ' + v.stderr);
+  const d = spawnSync('codesign', ['-d', '-r-', path.resolve(installed, '../../..')], { encoding: 'utf8' });
+  assert.match(d.stdout + d.stderr, /certificate leaf/, 'signed with the certificate that later versions share');
+};
 
 const secret = await newSecret();
 const pub = publicOf(secret);
@@ -142,9 +176,9 @@ step('stdin reaches a running job, and kill stops one', async () => {
   assert.notEqual((await killed).code, 0);
 });
 
-if (!win && spawnSync('script', ['--version']).status === 0)
+if (mac || (!win && spawnSync('script', ['--version']).status === 0))
   step('commands run in a real terminal: prompts appear and Ctrl+C interrupts', async () => {
-    const a = await ctl.call(id, 'exec', { cmd: 'tty && read -p "name? " n && echo "got $n"', cwd: work });
+    const a = await ctl.call(id, 'exec', { cmd: 'tty && printf "name? " && read n && echo "got $n"', cwd: work });
     assert.equal(a.r.pty, true);
     const done = collect(a.r.job);
     await sleep(1500);
@@ -158,7 +192,8 @@ if (!win && spawnSync('script', ['--version']).status === 0)
     await sleep(1000);
     await ctl.call(id, 'stdin', { job: b.r.job }, Buffer.from('\x03'));
     const end = await stopped;
-    assert.equal(end.code, 130);
+    // Apple's "script" reports the bare signal number.
+    assert.equal(end.code, mac ? 2 : 130);
     assert.doesNotMatch(end.text, /not-interrupted/);
     assert.equal((await ctl.call(id, 'jobs')).r.find((j) => j.job === a.r.job).pty, true);
   });
@@ -234,7 +269,7 @@ step('the dashboard program serves the page only to its own page, and can add it
   assert.equal(JSON.parse((await local('GET', '/api/status', ok)).body).enrolled, pub);
 });
 
-if (BIN)
+if (BIN && !mac)
   step('a client program downloaded from the dashboard joins by itself and holds no secret', async () => {
     const target = JSON.parse((await local('GET', '/api/status', { 'x-reach': '1' })).body).target;
     const res = await local('GET', `/api/client?target=${target}&p=${pub}`, { 'sec-fetch-site': 'same-origin' });
@@ -251,7 +286,7 @@ if (BIN)
     run.kill();
   });
 
-if (BIN)
+if (BIN && !mac)
   step('kit: prepared dashboard and client program, key erased once the page has claimed it', async () => {
     const dir = path.join(tmp, 'kit');
     const kit = reach(['kit', dir, '--targets', (win ? 'windows' : 'linux') + '-' + process.arch], 'home5', { stdio: 'ignore' });
@@ -286,7 +321,7 @@ if (BIN)
     assert.ok(!fs.readFileSync(path.join(tmp, 'home5', 'config.json'), 'utf8').includes(kitSecret), 'key erased from disk after claiming');
   });
 
-if (BIN)
+if (BIN && !mac)
   step('a client program installs itself, runs in the background, starts with the computer, and can be stopped', async () => {
     const home = path.join(tmp, 'home7');
     const sport = PORT + 2;
@@ -322,8 +357,9 @@ if (BIN)
   step('join: one command puts a machine on the dashboard in the background (the Mac route)', async () => {
     const sport = PORT + 3;
     const env = { ...process.env, REACH_HOME: path.join(tmp, 'home8'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1' };
-    const sh = (file, args) => new Promise((r) => spawn(file, args, { env, stdio: 'ignore' }).on('close', r));
+    const sh = (file, args) => new Promise((r) => spawn(file, args, { env, stdio: ['ignore', 'ignore', 'inherit'] }).on('close', r));
     const installed = installedIn(path.join(tmp, 'home8'));
+    noService('home8');
     try {
       assert.equal(await sh(BIN, ['join', pub, '--name', 'joined box', '--port', String(sport)]), 0);
       await until(() => online('joined box'), 'joined machine online');
@@ -341,9 +377,9 @@ if (BIN)
   step('the background client installs a newer release by itself, and refuses one that is not what it claims', async () => {
     const sport = PORT + 4;
     const current = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-    const file = `reach-dashboard-${win ? 'windows' : process.platform}-${process.arch}${win ? '.exe' : ''}`;
+    const file = `reach-dashboard-${win ? 'windows' : mac ? 'macos' : process.platform}-${process.arch}${win ? '.exe' : ''}`;
     // The same program with only its version number changed stands in for the next release.
-    const next = Buffer.from(fs.readFileSync(BIN).toString('latin1').replaceAll(`"version":"${current}"`, '"version":"9.9.9"'), 'latin1');
+    const next = signed(Buffer.from(fs.readFileSync(BIN).toString('latin1').replaceAll(`"version":"${current}"`, '"version":"9.9.9"'), 'latin1'));
     let tag = '9.9.8';
     let served = 0;
     const releases = http.createServer((req, res) => {
@@ -353,9 +389,10 @@ if (BIN)
       res.writeHead(200).end(tag === '9.9.9' ? next : fs.readFileSync(BIN));
     });
     await new Promise((r) => releases.listen(sport + 1, '127.0.0.1', r));
-    const env = { ...process.env, REACH_HOME: path.join(tmp, 'home9'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: `http://127.0.0.1:${sport + 1}`, REACH_UPDATE_FIRST: '2000', REACH_UPDATE_EVERY: '4000' };
-    const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
+    const env = { ...process.env, REACH_HOME: path.join(tmp, 'home9'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: `http://127.0.0.1:${sport + 1}`, REACH_UPDATE_FIRST: '2000', REACH_UPDATE_EVERY: '4000', ...noAccess };
+    const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: ['ignore', 'ignore', 'inherit'] }).on('close', r));
     const installed = installedIn(path.join(tmp, 'home9'));
+    noService('home9');
     const version = async () => (await ctl.call(online('update box').id, 'info')).r.version;
     try {
       assert.equal(await sh(BIN, ['join', pub, '--name', 'update box', '--port', String(sport)]), 0);
@@ -368,6 +405,7 @@ if (BIN)
       tag = '9.9.9';
       await until(async () => (await version().catch(() => '')) === '9.9.9', 'the client runs the new version', 60000);
       assert.equal(online('update box').id, box, 'it is still the same machine');
+      signatureHolds(installed);
       const { r } = await ctl.call(box, 'exec', { cmd: 'echo after-update', cwd: work });
       assert.match((await collect(r.job, box)).text, /after-update/);
       assert.equal(await sh(installed, ['autoupdate', 'off', '--port', String(sport)]), 0);
@@ -378,7 +416,7 @@ if (BIN)
     }
   });
 
-const ownTarget = `${win ? 'windows' : process.platform}-${process.arch}`;
+const ownTarget = `${win ? 'windows' : mac ? 'macos' : process.platform}-${process.arch}`;
 const exeName = (t) => t + (t.startsWith('windows') ? '.exe' : '');
 const currentVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 // Stands in for the release page: the newest release is 9.9.9, which is this program with only its version changed.
@@ -389,7 +427,7 @@ const fakeReleases = async (port, broken = false) => {
     assert.ok(text.includes('a === "--background"'));
     text = text.replaceAll('a === "--background"', 'a === "--backgroune"');
   }
-  const next = Buffer.from(text, 'latin1');
+  const next = signed(Buffer.from(text, 'latin1'));
   const r = { served: 0 };
   r.server = http.createServer((req, res) => {
     if (req.url === '/latest') return res.writeHead(302, { location: `http://127.0.0.1:${port}/tag/v9.9.9` }).end();
@@ -404,7 +442,7 @@ const fakeReleases = async (port, broken = false) => {
 const config = (home) => JSON.parse(fs.readFileSync(path.join(tmp, home, 'config.json'), 'utf8'));
 const exitOf = (child) => new Promise((r) => child.on('close', r));
 
-if (BIN)
+if (BIN && !mac)
   step('clients: client programs for the dashboard this computer is already on, without a new dashboard', async () => {
     fs.mkdirSync(path.join(tmp, 'home10'));
     fs.writeFileSync(path.join(tmp, 'home10', 'config.json'), JSON.stringify({ dpub: pub }));
@@ -422,7 +460,7 @@ if (BIN)
     run.kill();
   });
 
-if (BIN)
+if (BIN && !mac)
   step('the dashboard program brings the client programs it made to the newest release when it starts', async () => {
     const releases = await fakeReleases(PORT + 11);
     try {
@@ -460,9 +498,10 @@ if (BIN)
 // Starts a background client through "join" with its own service port, and stops it again afterwards.
 const background = async (home, sport, name, extra, fn, broken = false) => {
   const releases = await fakeReleases(sport + 1, broken);
-  const env = { ...process.env, REACH_HOME: path.join(tmp, home), REACH_SERVICE_PORT: String(sport), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: releases.url, ...extra };
-  const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
+  const env = { ...process.env, REACH_HOME: path.join(tmp, home), REACH_SERVICE_PORT: String(sport), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: releases.url, ...noAccess, ...extra };
+  const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: ['ignore', 'ignore', 'inherit'] }).on('close', r));
   const installed = installedIn(path.join(tmp, home));
+  noService(home);
   try {
     assert.equal(await sh(BIN, ['join', pub, '--name', name]), 0);
     await until(() => online(name), 'background client online');
@@ -471,6 +510,7 @@ const background = async (home, sport, name, extra, fn, broken = false) => {
     assert.equal(await version(), currentVersion);
     await fn({ box, version, sh, installed, releases, sport });
     assert.equal(online(name)?.id, box, 'it is still the same machine');
+    signatureHolds(installed);
     const { r } = await ctl.call(box, 'exec', { cmd: 'echo after-update', cwd: work });
     assert.match((await collect(r.job, box)).text, /after-update/);
   } finally {
@@ -486,7 +526,7 @@ if (BIN && !win)
       // Its own updates are off, so only the line sent through its terminal can update it. That line works in
       // TMPDIR, which is the test's folder here.
       assert.equal(await sh(installed, ['autoupdate', 'off']), 0);
-      const cmd = updateCommand('linux-' + process.arch, pub, '', releases.url + '/latest/download/');
+      const cmd = updateCommand(ownTarget, pub, '', releases.url + '/latest/download/');
       const { r } = await ctl.call(box, 'exec', { cmd, cwd: work });
       assert.match((await collect(r.job, box)).text, /Updating reach in the background/);
       try {
@@ -511,11 +551,11 @@ if (BIN && !win)
       { TMPDIR: path.join(tmp, 'home14') },
       async ({ box, version, sh, installed, releases, sport }) => {
         assert.equal(await sh(installed, ['autoupdate', 'off']), 0);
-        const { r } = await ctl.call(box, 'exec', { cmd: updateCommand('linux-' + process.arch, pub, '', releases.url + '/latest/download/'), cwd: work });
+        const { r } = await ctl.call(box, 'exec', { cmd: updateCommand(ownTarget, pub, '', releases.url + '/latest/download/'), cwd: work });
         await collect(r.job, box);
         await until(() => releases.served === 1, 'the release was downloaded');
         // The new program stops the old client, fails to start, and the old one is put back and started.
-        await until(async () => (await fetch(`http://127.0.0.1:${sport}/api/ping`).then((x) => x.json(), () => null))?.reach === currentVersion && !fs.existsSync(installed + '.prev'), 'the previous program runs again', 90000);
+        await until(async () => (await fetch(`http://127.0.0.1:${sport}/api/ping`).then((x) => x.json(), () => null))?.reach === currentVersion && !fs.existsSync(path.join(tmp, 'home14', 'reach.prev')), 'the previous program runs again', 90000);
         await until(async () => (await version().catch(() => '')) === currentVersion, 'it answers on the dashboard', 30000);
       },
       true
@@ -620,6 +660,7 @@ try {
   ctl?.stop();
   for (const c of children) c.kill();
   await sleep(500);
+  if (mac) fs.chmodSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), 0o700);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 console.log(failed ? '\nFAILED' : '\nall passed');

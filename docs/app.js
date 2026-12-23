@@ -571,7 +571,7 @@ async function openMachine(m) {
     if (!m.online) return toast(`${m.name} is offline. It comes back by itself when it is switched on and connected.`, true);
     const seen = seenMachines();
     const info = await ctl.info(m.id);
-    autoUpdate(m, info).catch(() => {});
+    autoUpdate(m, info).catch(fail);
     localStorage.setItem('reach.seen', JSON.stringify([...seen.add(m.id)]));
     current = { id: m.id, name: m.name, info, tab: 'files', files: { path: info.home }, term: newTerm(info.home) };
     history.pushState({ machine: m.id }, '');
@@ -638,7 +638,7 @@ function showMachine() {
   );
   const notice =
     current.info.fda === false &&
-    h('div', { class: 'notice small' }, 'This Mac asks on its own screen before reach may open Desktop, Documents, Downloads or external disks, and waits there for an answer. To stop that for good, once at the Mac: System Settings › Privacy & Security › Full Disk Access › add ', h('code', null, '~/.reach/bin/reach'), ', then restart the Mac.');
+    h('div', { class: 'notice small' }, 'This Mac asks on its own screen before reach may open Desktop, Documents, Downloads or external disks, and waits there for an answer. To stop that for good, once at the Mac: System Settings › Privacy & Security › Full Disk Access › add ', h('code', null, '~/.reach/Reach.app'), ', then restart the Mac.');
   view.replaceChildren(h('div', { class: 'tabs', role: 'tablist' }, tabs), notice || '', body);
   ({ files: renderFiles, terminal: renderTerminal, scripts: renderScripts, watch: renderWatch })[current.tab](body);
 }

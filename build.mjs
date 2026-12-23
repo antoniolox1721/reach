@@ -3,13 +3,16 @@
 //   node build.mjs                bundle + build dist/reach-dashboard-<os>-<arch>[.exe]
 //   node build.mjs --inject-only  reuse an existing dist/reach.cjs (bundle made on another OS)
 //   node build.mjs --smoke        run the built executable's --help
+//   node build.mjs --node <file> --arch <arch>   build for another processor from that Node.js program, which must
+//                                 be the same version as the one running this (used to build for Apple Silicon on an Intel Mac)
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const os = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform] || process.platform;
-const out = path.join('dist', `reach-dashboard-${os}-${process.arch}${process.platform === 'win32' ? '.exe' : ''}`);
+const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : '');
+const out = path.join('dist', `reach-dashboard-${os}-${arg('--arch') || process.arch}${process.platform === 'win32' ? '.exe' : ''}`);
 const bundle = path.join('dist', 'reach.cjs');
 const blob = path.join('dist', 'sea.blob');
 
@@ -80,7 +83,7 @@ const config = path.join('dist', 'sea-config.json');
 fs.writeFileSync(config, JSON.stringify({ main: bundle, output: blob, disableExperimentalSEAWarning: true }));
 execFileSync(process.execPath, ['--experimental-sea-config', config], { stdio: 'inherit' });
 
-fs.copyFileSync(process.execPath, out);
+fs.copyFileSync(arg('--node') || process.execPath, out);
 fs.chmodSync(out, 0o755);
 if (process.platform === 'darwin') execFileSync('codesign', ['--remove-signature', out]);
 const { inject } = await import('postject');
