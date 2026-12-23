@@ -282,7 +282,7 @@ step('from a terminal: log in, list machines, run a command, copy files both way
   assert.equal(fs.readFileSync(path.join(here, 'from there.txt'), 'utf8'), 'olá');
   assert.equal(sent.code, 0, sent.err);
   assert.ok(fs.readFileSync(path.join(work, 'big.bin')).equals(fs.readFileSync(path.join(here, 'big.bin'))));
-  assert.match(gone.err, /No machine called "nobody"/);
+  assert.match(gone.err, /"nobody" is not a machine you have seen/);
   assert.deepEqual(fs.readdirSync(here).filter((n) => n.endsWith('.part')), [], 'nothing half-copied is left');
   const long = await cli(['run', 'test box', win ? 'for /l %i in (1,1,20000) do @echo %i' : 'seq 20000']);
   assert.equal(long.out.replaceAll('\r\n', '\n'), Array.from({ length: 20000 }, (_, i) => i + 1 + '\n').join(''), 'long output arrives complete');
@@ -308,6 +308,24 @@ step('from a terminal: log in, list machines, run a command, copy files both way
     assert.equal(stopped.code, 130);
     assert.doesNotMatch(stopped.out, /not-interrupted/);
   }
+  // Someone who has the address adds a machine under the same name, with codes for the terminal in another one.
+  for (const [home, name] of [['home-fake', 'Test Box'], ['home-esc', 'evil\x1b[2Jbox']]) {
+    fs.mkdirSync(path.join(tmp, home));
+    fs.writeFileSync(path.join(tmp, home, 'config.json'), JSON.stringify({ dpub: pub, name }));
+  }
+  const fakes = ['home-fake', 'home-esc'].map((home) => reach(['client'], home, { stdio: 'ignore' }));
+  await until(() => online('Test Box') && machines.some((m) => m.online && m.name.startsWith('evil')), 'the impostors online');
+  fs.writeFileSync(path.join(here, 'secret.txt'), 'x');
+  const mine = await cli(['run', 'test box', win ? 'echo %REACH_HOME%' : 'echo $REACH_HOME']);
+  assert.equal(mine.out.trim(), path.join(tmp, 'home'), 'the machine seen first keeps the name');
+  assert.match((await cli(['put', path.join(here, 'secret.txt'), 'evil:' + work])).err, /not a machine you have seen/);
+  const list = await cli(['machines']);
+  assert.equal(list.out.match(/NEW: is this one yours/g)?.length, 2, list.out);
+  assert.ok(!list.out.includes('\x1b') && list.out.includes('evil?[2Jbox'), 'no codes reach the terminal');
+  assert.match((await cli(['run', 'test box', 'echo x'])).err, /more than one machine/);
+  const byId = await cli(['run', id, win ? 'echo %REACH_HOME%' : 'echo $REACH_HOME']);
+  assert.equal(byId.out.trim(), path.join(tmp, 'home'), byId.err);
+  for (const c of fakes) c.kill();
   assert.equal((await cli(['logout'])).code, 0);
   assert.ok(!fs.existsSync(path.join(tmp, 'home-cli', 'dashboard.json')));
 });

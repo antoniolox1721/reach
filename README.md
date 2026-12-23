@@ -8,10 +8,10 @@ Replace `YOUR_DASHBOARD_ADDRESS` with the address from your dashboard's join lin
 
 ### Install with curl
 
-Installs version 0.6.0.
+Installs version 0.6.1.
 
 ```sh
-curl -fsSL https://github.com/antoniolox1721/reach/releases/download/v0.6.0/reach-dashboard-macos-arm64 -o reach-setup && chmod +x reach-setup && ./reach-setup join YOUR_DASHBOARD_ADDRESS; rm -f reach-setup
+curl -fsSL https://github.com/antoniolox1721/reach/releases/download/v0.6.1/reach-dashboard-macos-arm64 -o reach-setup && chmod +x reach-setup && ./reach-setup join YOUR_DASHBOARD_ADDRESS; rm -f reach-setup
 ```
 
 ### Build it yourself
@@ -19,7 +19,7 @@ curl -fsSL https://github.com/antoniolox1721/reach/releases/download/v0.6.0/reac
 If the release has no Mac file, build on the Mac. Needs git and Node 22.
 
 ```sh
-git clone --branch v0.6.0 https://github.com/antoniolox1721/reach.git
+git clone --branch v0.6.1 https://github.com/antoniolox1721/reach.git
 cd reach
 npm ci && node build.mjs
 ./dist/reach-dashboard-macos-arm64 join YOUR_DASHBOARD_ADDRESS
@@ -29,7 +29,7 @@ To add your build to a release so that `curl` works (needs `gh`, logged in, and 
 
 ```sh
 node build.mjs --smoke   # stop any reach already running first: this uses port 7788
-gh release upload v0.6.0 dist/reach-dashboard-macos-arm64
+gh release upload v0.6.1 dist/reach-dashboard-macos-arm64
 ```
 
 ### Full Disk Access
@@ -49,4 +49,4 @@ reach put notes.txt "macbook de ana:~/Desktop"
 reach logout                                                 # forgets the key on this computer
 ```
 
-Part of a name is enough when only one machine fits. Every command asks for the password; set `REACH_PASSWORD` in a terminal to be asked no more there.
+Part of a name is enough when only one machine fits. A machine added later has to be shown once by `reach machines` before the other commands use it. Every command asks for the password; set `REACH_PASSWORD` in a terminal to be asked no more there.

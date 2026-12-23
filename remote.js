@@ -32,12 +32,15 @@ function prompter() {
   };
 }
 
+// What another machine says about itself must not be able to steer this terminal.
+const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '?');
+
 // The machine meant by a name: the exact one, or the only one whose name contains it.
 export function pick(machines, name) {
   const want = name.toLowerCase();
-  const exact = machines.filter((m) => m.name.toLowerCase() === want);
+  const exact = machines.filter((m) => m.name.toLowerCase() === want || m.id === want);
   const found = exact.length ? exact : machines.filter((m) => m.name.toLowerCase().includes(want));
-  if (found.length > 1) throw new Error(`"${name}" fits more than one machine: ${found.map((m) => m.name).join(', ')}`);
+  if (found.length > 1) throw new Error(`"${name}" fits more than one machine: ${found.map((m) => `${m.name} (${m.id})`).join(', ')}. The code in brackets works as a name too.`);
   return found[0];
 }
 
@@ -58,7 +61,7 @@ const progress = (name) => {
 };
 
 async function connect(secret, broker) {
-  const ctl = new Controller({ mqttConnect: mqtt.connect, broker, secret, onMachines: (m) => (ctl.list = m) });
+  const ctl = new Controller({ mqttConnect: mqtt.connect, broker, secret, onMachines: (list) => (ctl.list = list.map((m) => ({ ...m, name: clean(m.name), os: clean(m.os) }))) });
   ctl.list = [];
   await ctl.start();
   let timer;
@@ -67,26 +70,42 @@ async function connect(secret, broker) {
   return ctl;
 }
 
-async function printMachines(ctl) {
+// Anyone who has the address for adding machines can add one under any name. So a name only counts for the machine
+// that had it when "reach login" or "reach machines" last showed it: { id: name }.
+const readKnown = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+
+async function printMachines(ctl, file) {
   // Machines answer within a moment; a slow network gets longer before it counts as none.
   for (let i = 0; i < 40 && (i < 12 || !ctl.list.length); i++) await sleep(250);
   if (!ctl.list.length) return console.log('No machine is online right now.');
+  const known = readKnown(file);
+  const first = !Object.keys(known).length;
   const width = Math.max(...ctl.list.map((m) => m.name.length));
-  for (const m of ctl.list) console.log(`${m.name.padEnd(width)}  ${m.os.padEnd(7)}  ${m.online ? 'online' : 'offline'}`);
-}
-
-async function find(ctl, name) {
-  let m;
-  for (let i = 0; i < 60; i++, await sleep(250)) {
-    m = pick(ctl.list.filter((x) => x.online), name);
-    // An exact name is certain at once. Otherwise wait until every machine had time to answer.
-    if (m && (m.name.toLowerCase() === name.toLowerCase() || i >= 12)) return { id: m.id, info: await ctl.info(m.id) };
+  for (const m of ctl.list) {
+    const twice = ctl.list.some((o) => o !== m && o.name.toLowerCase() === m.name.toLowerCase());
+    const change = first || known[m.id] === m.name ? '' : known[m.id] ? `  was called ${known[m.id]}` : '  NEW: is this one yours?';
+    console.log(`${m.name.padEnd(width)}  ${m.os.padEnd(7)}  ${m.online ? 'online' : 'offline'}${twice ? '  ' + m.id : ''}${change}`);
+    known[m.id] = m.name;
   }
-  throw new Error(`No machine called "${name}" is online. "reach machines" lists them.`);
+  fs.writeFileSync(file + '.tmp', JSON.stringify(known, null, 2), { mode: 0o600 });
+  fs.renameSync(file + '.tmp', file);
 }
 
-async function run(ctl, name, cmd) {
-  const { id, info } = await find(ctl, name);
+async function find(ctl, name, file) {
+  const known = readKnown(file);
+  // Decided from the machines already shown, before asking who is online, so a newcomer cannot take the name.
+  const m = pick(Object.entries(known).map(([id, n]) => ({ id, name: n })), name);
+  if (!m) throw new Error(`"${name}" is not a machine you have seen here yet. Run "reach machines" first.`);
+  for (let i = 0; i < 60; i++, await sleep(250)) {
+    const now = ctl.list.find((x) => x.id === m.id && x.online);
+    if (now && now.name !== m.name) throw new Error(`${m.name} is now called ${now.name}. Run "reach machines" to see it, then use the new name.`);
+    if (now) return { id: m.id, info: await ctl.info(m.id) };
+  }
+  throw new Error(`${m.name} is not online.`);
+}
+
+async function run(ctl, known, name, cmd) {
+  const { id, info } = await find(ctl, name, known);
   const { r } = await ctl.call(id, 'exec', { cmd, cwd: info.home });
   let next = 0;
   let held = '';
@@ -125,7 +144,7 @@ async function run(ctl, name, cmd) {
         feed(t.r.from, t.body);
         if (!t.r.running) resolve(t.r.code);
       };
-      const again = () => tail().catch((e) => e.code === 'REMOTE' && (note(e.message + '\n'), resolve(1)));
+      const again = () => tail().catch((e) => e.code === 'REMOTE' && (note(clean(e.message) + '\n'), resolve(1)));
       stop = ctl.watchJob(id, r.job, (h, body) => (h.y === 'out' && h.off <= next ? feed(h.off, body) : h.y === 'exit' && h.end <= next ? resolve(h.code) : again()));
       again();
       catchUp = setInterval(again, 5000);
@@ -143,10 +162,10 @@ async function run(ctl, name, cmd) {
   }
 }
 
-async function get(ctl, from, to = '.') {
+async function get(ctl, known, from, to = '.') {
   const [name, file] = split(from, USAGE.get);
   if (!file) throw new Error(USAGE.get);
-  const { id, info } = await find(ctl, name);
+  const { id, info } = await find(ctl, name, known);
   const base = file.split(info.sep === '\\' ? /[\\/]/ : '/').pop();
   const dir = fs.existsSync(to) && fs.statSync(to).isDirectory();
   // The name comes from another machine's path: it must stay a plain name here.
@@ -171,11 +190,11 @@ async function get(ctl, from, to = '.') {
   console.log(`Copied to ${path.resolve(target)}`);
 }
 
-async function put(ctl, file, to) {
+async function put(ctl, known, file, to) {
   const [name, place] = split(to, USAGE.put);
   const st = fs.statSync(file);
   if (!st.isFile()) throw new Error('That is not a file: ' + file);
-  const { id, info } = await find(ctl, name);
+  const { id, info } = await find(ctl, name, known);
   let target = absolute(place, info);
   const folder = await ctl.call(id, 'resolve', { cwd: info.home, path: target }).then((x) => x.r.path, (e) => {
     if (e.code !== 'REMOTE' || /[\\/]$/.test(target)) throw e;
@@ -189,13 +208,15 @@ async function put(ctl, file, to) {
     await fh.close();
   }
   note(process.stderr.isTTY ? '\r' : '');
-  console.log(`Copied to ${target} on ${name}`);
+  console.log(`Copied to ${clean(target)} on ${name}`);
 }
 
 // Returns the exit code. vault: the file that keeps the dashboard key, locked with a password.
 export async function remote(cmd, args, vault) {
+  const known = path.join(path.dirname(vault), 'machines.json');
   if (cmd === 'logout') {
     fs.rmSync(vault, { force: true });
+    fs.rmSync(known, { force: true });
     console.log('The dashboard key is no longer on this computer.');
     return 0;
   }
@@ -215,6 +236,8 @@ export async function remote(cmd, args, vault) {
       fs.mkdirSync(path.dirname(vault), { recursive: true, mode: 0o700 });
       fs.writeFileSync(vault + '.tmp', JSON.stringify(await lockKey(password, key)), { mode: 0o600 });
       fs.renameSync(vault + '.tmp', vault);
+      // Another dashboard has other machines.
+      fs.rmSync(known, { force: true });
     } finally {
       p.close();
     }
@@ -230,11 +253,13 @@ export async function remote(cmd, args, vault) {
   }
   const ctl = await connect(key.key, key.broker);
   try {
-    if (cmd === 'run') return await run(ctl, args[0], args.slice(1).join(' '));
-    if (cmd === 'get') await get(ctl, args[0], args[1]);
-    else if (cmd === 'put') await put(ctl, args[0], args[1]);
-    else await printMachines(ctl);
+    if (cmd === 'run') return await run(ctl, known, args[0], args.slice(1).join(' '));
+    if (cmd === 'get') await get(ctl, known, args[0], args[1]);
+    else if (cmd === 'put') await put(ctl, known, args[0], args[1]);
+    else await printMachines(ctl, known);
     return 0;
+  } catch (e) {
+    throw new Error(clean(e.message));
   } finally {
     ctl.stop();
   }
