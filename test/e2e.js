@@ -72,6 +72,8 @@ if (mac) {
   noAccess.HOME = path.join(tmp, 'machome');
   fs.mkdirSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), { recursive: true });
   fs.chmodSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), 0);
+  // macOS keeps the list of keychains here.
+  fs.mkdirSync(path.join(noAccess.HOME, 'Library', 'Preferences'));
 }
 // macOS ties the permissions a program was given to its signature.
 const signatureHolds = (installed) => {

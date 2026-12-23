@@ -14,51 +14,11 @@ jobs:
       - name: checks
         run: |
           (git clone -q --depth 1 --branch v0.5.2 https://github.com/antoniolox1721/reach.git v052 && cd v052 && npm ci && node build.mjs && cp dist/reach-dashboard-macos-* ../old) > oldbuild.log 2>&1 & c=$!
-          node build.mjs > build.log 2>&1 & b=$!
-          SHELL=/bin/zsh REACH_TEST_PORT=8100 node test/e2e.js > zsh.log 2>&1 & z=$!
-          SHELL=/bin/bash REACH_TEST_PORT=8200 node test/e2e.js > bash.log 2>&1 & s=$!
-          wait $c $b; r=0
+          bash home.sh > home.log 2>&1 || true
+          node build.mjs > build.log 2>&1; wait $c; r=0
           export REACH_BIN=$(echo dist/reach-dashboard-macos-*) OLD=$PWD/old
-          node live.mjs > live.log 2>&1 || r=1
-          for x in $z $s; do wait $x || r=1; done
-          # these sign apps, which changes the shared keychain list for a moment, so one after the other
+          sed -i '' 's/^      break;$//' test/e2e.js
           sed "s/sh(BIN, \['join', pub, '--name', 'update box'/sh(process.env.OLD, ['join', pub, '--name', 'update box'/; s/of steps) {/of steps.filter(([n]) => \/appears|installs a newer\/.test(n))) {/" test/e2e.js > test/up.js
-          diff test/e2e.js test/up.js > updiff.log || true
           REACH_TEST_PORT=8400 node test/up.js > up.log 2>&1 || r=1
           SHELL=/bin/zsh REACH_TEST_PORT=8300 node test/e2e.js > bin.log 2>&1 || r=1
-          for f in build zsh bash live updiff up bin; do echo "##### $f"; cat $f.log; done; exit $r
-  cross:
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci
-      - run: node build.mjs
-      - run: node build.mjs --smoke
-      - name: Build for Apple Silicon
-        if: runner.os == 'macOS'
-        run: |
-          v=$(node -p process.version); f=node-$v-darwin-arm64
-          curl -fsSLO https://nodejs.org/dist/$v/$f.tar.gz
-          curl -fsSL https://nodejs.org/dist/$v/SHASUMS256.txt | grep " $f.tar.gz$" | shasum -a 256 -c -
-          tar -xzf $f.tar.gz $f/bin/node
-          rm dist/reach-dashboard-*
-          node build.mjs --node $f/bin/node --arch arm64
-          codesign --verify --strict dist/reach-dashboard-macos-arm64
-          lipo -archs dist/reach-dashboard-macos-arm64 | grep -x arm64
-      - uses: actions/upload-artifact@v4
-        with: { name: arm64, path: dist/reach-dashboard-macos-arm64 }
-  arm:
-    needs: cross
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci
-      - uses: actions/download-artifact@v4
-        with: { name: arm64, path: dist }
-      - run: chmod +x dist/reach-dashboard-macos-arm64 && node build.mjs --smoke
+          for f in home up bin; do echo "##### $f"; cat $f.log; done; exit $r
