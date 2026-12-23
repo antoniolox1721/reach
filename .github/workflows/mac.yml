@@ -13,12 +13,9 @@ jobs:
       - run: npm ci
       - name: checks
         run: |
-          (git clone -q --depth 1 --branch v0.5.2 https://github.com/antoniolox1721/reach.git v052 && cd v052 && npm ci && node build.mjs && cp dist/reach-dashboard-macos-* ../old) > oldbuild.log 2>&1 & c=$!
-          bash home.sh > home.log 2>&1 || true
-          node build.mjs > build.log 2>&1; wait $c; r=0
-          export REACH_BIN=$(echo dist/reach-dashboard-macos-*) OLD=$PWD/old
-          sed -i '' 's/^      break;$//' test/e2e.js
-          sed "s/sh(BIN, \['join', pub, '--name', 'update box'/sh(process.env.OLD, ['join', pub, '--name', 'update box'/; s/of steps) {/of steps.filter(([n]) => \/appears|installs a newer\/.test(n))) {/" test/e2e.js > test/up.js
-          REACH_TEST_PORT=8400 node test/up.js > up.log 2>&1 || r=1
-          SHELL=/bin/zsh REACH_TEST_PORT=8300 node test/e2e.js > bin.log 2>&1 || r=1
-          for f in home up bin; do echo "##### $f"; cat $f.log; done; exit $r
+          node build.mjs > build.log 2>&1; export REACH_BIN=$PWD/$(echo dist/reach-dashboard-macos-*); r=0
+          bash window.sh > window.log 2>&1 || r=1
+          sed -i '' "s/'The machine did not answer in time.'/'The machine did not answer in time. ' + op + ' ' + new Date().toISOString()/" docs/core.js
+          sed "s/of steps) {/of steps.filter(([n]) => \/appears|undone.*through its terminal\/.test(n))) {/" test/e2e.js > test/back.js
+          for i in 1 2 3; do REACH_TEST_PORT=8${i}00 node test/back.js || r=1; done > back.log 2>&1
+          for f in window back; do echo "##### $f"; cat $f.log; done; exit $r

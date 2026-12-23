@@ -50,9 +50,9 @@ export function targetOf(info) {
   return null;
 }
 
-// The Terminal line that puts a Mac or Linux machine on a dashboard.
+// The Terminal line that puts a Mac or Linux machine on a dashboard. On a Mac its window closes when all went well.
 export function joinCommand(target, pub, broker, base = RELEASES) {
-  return `curl -fsSL ${base}reach-dashboard-${target} -o reach-setup && chmod +x reach-setup && ./reach-setup join ${checkPublic(pub)}${broker ? ' --broker ' + checkBroker(broker) : ''}; rm -f reach-setup`;
+  return `curl -fsSL ${base}reach-dashboard-${target} -o reach-setup && chmod +x reach-setup && ./reach-setup join ${checkPublic(pub)}${broker ? ' --broker ' + checkBroker(broker) : ''}${target.startsWith('macos') ? ' --close && rm -f reach-setup && exit' : ''}; rm -f reach-setup`;
 }
 
 // For a machine that is already on the dashboard, run through its own client to bring it to the newest

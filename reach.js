@@ -72,6 +72,7 @@ function parseArgs(argv) {
     else if (a === '--foreground') flags.foreground = true;
     else if (a === '--background') flags.background = true;
     else if (a === '--fresh') flags.fresh = true;
+    else if (a === '--close') flags.close = true;
     else if (a === '--name' || a === '--broker' || a === '--port' || a === '--targets') flags[a.slice(2)] = argv[++i];
     else if (a === '-h' || a === '--help') flags.help = true;
     else rest.push(a);
@@ -1077,6 +1078,27 @@ Desktop, Documents, Downloads or an external disk, and waits there for an answer
   }
 }
 
+// Closes the Mac's Terminal window this runs in, once nothing runs in it any more: by itself Terminal leaves it
+// open with "[Process completed]". A window with more tabs, or one that is still in use, stays.
+function closeWindow() {
+  const tty = spawnSync('ps', ['-o', 'tty=', '-p', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+  if (process.env.TERM_PROGRAM !== 'Apple_Terminal' || !/^ttys\d+$/.test(tty)) return;
+  const script = `on run argv
+tell application "Terminal"
+repeat with w in windows
+try
+if (count of tabs of w) is 1 and tty of tab 1 of w is item 1 of argv then
+close w
+return
+end if
+end try
+end repeat
+end tell
+end run`;
+  const wait = 'for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.5; [ -z "$(ps -t "$1" -o pid=)" ] && exec osascript -e "$2" "/dev/$1"; done';
+  spawn('/bin/sh', ['-c', wait, 'sh', tty, script], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+}
+
 function hasAutostart() {
   if (process.platform === 'win32') return spawnSync('reg', ['query', RUN_KEY, '/v', RUN_NAME], { windowsHide: true }).status === 0;
   return fs.existsSync(process.platform === 'darwin' ? launchAgent : autostartFile);
@@ -1297,6 +1319,8 @@ async function main() {
       await startService();
       console.log((await access()) ? 'Full Disk Access is on. All set.' : 'Full Disk Access is still off. reach works without it; run the same command again to retry.');
     }
+    // The install line ends the shell only when this succeeds, so what still needs reading stays on the screen.
+    if (MAC && flags.close) (await access()) ? closeWindow() : (process.exitCode = 1);
     return;
   }
 
