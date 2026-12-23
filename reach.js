@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import mqtt from 'mqtt';
 import qrcode from 'qrcode-terminal';
 import { Link, seal, unseal, channelKey, fleetBase, agentIdOf, newSecret, publicOf, checkPublic, checkBroker, newPairCode, pairWait, randId, b64u, newer, CHUNK, DEFAULT_BROKER } from './docs/core.js';
-import { REMOTE, remote } from './remote.js';
+import { REMOTE, remote, prompter } from './remote.js';
 
 if (!globalThis.crypto) globalThis.crypto = nodeCrypto.webcrypto;
 
@@ -72,6 +72,7 @@ function parseArgs(argv) {
     else if (a === '--foreground') flags.foreground = true;
     else if (a === '--background') flags.background = true;
     else if (a === '--fresh') flags.fresh = true;
+    else if (a === '--close') flags.close = true;
     else if (a === '--name' || a === '--broker' || a === '--port' || a === '--targets') flags[a.slice(2)] = argv[++i];
     else if (a === '-h' || a === '--help') flags.help = true;
     else rest.push(a);
@@ -95,7 +96,8 @@ client programs. A client program only puts its machine on your dashboard.
   reach clients [folder]   make client programs again for the dashboard this computer is on (for example
                         after a new version); no new dashboard is made, so nothing you added is lost
   reach kit [folder]    prepare everything: a new dashboard for this computer (you only choose the
-                        password) and client programs for Windows and Linux in the folder
+                        password) and client programs for Windows and Linux in the folder; asks first
+                        when you already have a dashboard, since the machines on it stay behind
   reach pair            show a one-time code to add this machine to a dashboard, then stay online
   reach client          stay online without opening the dashboard (after this machine was added)
   reach name <name>     rename this machine
@@ -953,6 +955,16 @@ function openBrowser(url) {
 
 async function makeKit(cfg, folder, targets) {
   for (const t of targets) if (!TARGETS.includes(t)) throw new Error(`Unknown system "${t}". Choose from: ${TARGETS.join(', ')}`);
+  const fileFor = (t) => path.join(folder, `reach-client-${t}${t.startsWith('windows') ? '.exe' : ''}`);
+  // A key that is still waiting is used again, so then nothing is lost.
+  if (!cfg.pending && (cfg.dpub || targets.some((t) => fs.existsSync(fileFor(t))))) {
+    console.log(`This makes a NEW, empty dashboard. Every machine you already added stays on the old one, and the client programs in
+${folder} are replaced by ones for the new dashboard.
+To make client programs for the dashboard you have, use "reach clients" instead.\n`);
+    const p = prompter();
+    const answer = await p.ask('Make a new dashboard anyway? (yes/no) ', true).catch(() => '').finally(p.close);
+    if (!/^(yes|sim)$/i.test(answer)) throw new Error('Nothing was changed.');
+  }
   // The new dashboard key waits in this computer's private config until the dashboard page locks it with a password.
   if (!cfg.pending) cfg.pending = await newSecret();
   const pub = publicOf(cfg.pending);
@@ -961,7 +973,7 @@ async function makeKit(cfg, folder, targets) {
   fs.mkdirSync(folder, { recursive: true });
   console.log('Dashboard prepared for this computer.\n');
   for (const t of targets) {
-    const file = path.join(folder, `reach-client-${t}${t.startsWith('windows') ? '.exe' : ''}`);
+    const file = fileFor(t);
     process.stdout.write(`Making ${file} ... `);
     fs.writeFileSync(file, stampClient(await programFor(t), pub, cfg.broker), { mode: 0o755 });
     console.log('done');
@@ -1075,6 +1087,27 @@ Desktop, Documents, Downloads or an external disk, and waits there for an answer
       spawn('open', args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
     } catch {}
   }
+}
+
+// Closes the Mac's Terminal window this runs in, once nothing runs in it any more: by itself Terminal leaves it
+// open with "[Process completed]". A window with more tabs, or one that is still in use, stays.
+function closeWindow() {
+  const tty = spawnSync('ps', ['-o', 'tty=', '-p', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+  if (process.env.TERM_PROGRAM !== 'Apple_Terminal' || !/^ttys\d+$/.test(tty)) return;
+  const script = `on run argv
+tell application "Terminal"
+repeat with w in windows
+try
+if (count of tabs of w) is 1 and tty of tab 1 of w is item 1 of argv then
+close w
+return
+end if
+end try
+end repeat
+end tell
+end run`;
+  const wait = 'for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.5; [ -z "$(ps -t "$1" -o pid=)" ] && exec osascript -e "$2" "/dev/$1"; done';
+  spawn('/bin/sh', ['-c', wait, 'sh', tty, script], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
 }
 
 function hasAutostart() {
@@ -1297,6 +1330,8 @@ async function main() {
       await startService();
       console.log((await access()) ? 'Full Disk Access is on. All set.' : 'Full Disk Access is still off. reach works without it; run the same command again to retry.');
     }
+    // The install line ends the shell only when this succeeds, so what still needs reading stays on the screen.
+    if (MAC && flags.close) (await access()) ? closeWindow() : (process.exitCode = 1);
     return;
   }
 

@@ -485,7 +485,7 @@ function showAdd() {
             null,
             h('li', null, 'On the Mac, open Terminal: press Command and Space, type Terminal, press Return.'),
             h('li', null, h('p', null, 'Paste this line there and press Return.'), line('macos-arm64')),
-            h('li', null, 'The Mac appears on this dashboard by itself, and again every time it starts. Terminal then shows one more step that stops the Mac from asking for permission on its screen later.')
+            h('li', null, 'The Mac appears on this dashboard by itself, and again every time it starts. Terminal then shows one more step that stops the Mac from asking for permission on its screen later, and closes when that is done.')
           ),
           h('p', { class: 'small dim' }, 'For Macs with Apple silicon (M1 or newer).')
         ),

@@ -253,7 +253,11 @@ step('from a terminal: log in, list machines, run a command, copy files both way
   const link = 'https://example.test/#k=' + secret;
   assert.match((await cli(['login'], { input: `${link}\ncorrect horse\nother horse\n` })).err, /not the same/);
   assert.match((await cli(['login'], { input: `https://example.test/#p=${pub}\n` })).err, /needs the dashboard key/);
-  const login = await cli(['login'], { input: `${link}\ncorrect horse\ncorrect horse\n` });
+  const unsure = await cli(['login'], { input: `${link}\ncorrect horse\ncorrect horse\n` });
+  assert.equal(unsure.code, 0, unsure.err);
+  assert.match(unsure.out, /test box .*NEW/, 'the first list is not trusted by itself');
+  assert.match((await cli(['run', 'test box', 'echo x'])).err, /not a machine you confirmed/);
+  const login = await cli(['login'], { input: `${link}\ncorrect horse\ncorrect horse\ny\n` });
   assert.equal(login.code, 0, login.err);
   assert.match(login.out, /test box +\S+ +online/);
   const vault = fs.readFileSync(path.join(tmp, 'home-cli', 'dashboard.json'), 'utf8');
@@ -282,7 +286,7 @@ step('from a terminal: log in, list machines, run a command, copy files both way
   assert.equal(fs.readFileSync(path.join(here, 'from there.txt'), 'utf8'), 'olá');
   assert.equal(sent.code, 0, sent.err);
   assert.ok(fs.readFileSync(path.join(work, 'big.bin')).equals(fs.readFileSync(path.join(here, 'big.bin'))));
-  assert.match(gone.err, /"nobody" is not a machine you have seen/);
+  assert.match(gone.err, /"nobody" is not a machine you confirmed/);
   assert.deepEqual(fs.readdirSync(here).filter((n) => n.endsWith('.part')), [], 'nothing half-copied is left');
   const long = await cli(['run', 'test box', win ? 'for /l %i in (1,1,20000) do @echo %i' : 'seq 20000']);
   assert.equal(long.out.replaceAll('\r\n', '\n'), Array.from({ length: 20000 }, (_, i) => i + 1 + '\n').join(''), 'long output arrives complete');
@@ -318,10 +322,14 @@ step('from a terminal: log in, list machines, run a command, copy files both way
   fs.writeFileSync(path.join(here, 'secret.txt'), 'x');
   const mine = await cli(['run', 'test box', win ? 'echo %REACH_HOME%' : 'echo $REACH_HOME']);
   assert.equal(mine.out.trim(), path.join(tmp, 'home'), 'the machine seen first keeps the name');
-  assert.match((await cli(['put', path.join(here, 'secret.txt'), 'evil:' + work])).err, /not a machine you have seen/);
-  const list = await cli(['machines']);
-  assert.equal(list.out.match(/NEW: is this one yours/g)?.length, 2, list.out);
+  assert.match((await cli(['put', path.join(here, 'secret.txt'), 'evil:' + work])).err, /not a machine you confirmed/);
+  assert.equal((await cli(['machines'])).out.match(/NEW$/gm)?.length, 2);
+  const list = await cli(['machines'], { input: 'n\nn\n' });
+  assert.equal(list.out.match(/NEW$/gm)?.length, 2, 'still new after being listed: ' + list.out);
   assert.ok(!list.out.includes('\x1b') && list.out.includes('evil?[2Jbox'), 'no codes reach the terminal');
+  const still = await cli(['run', 'test box', win ? 'echo %REACH_HOME%' : 'echo $REACH_HOME']);
+  assert.equal(still.out.trim(), path.join(tmp, 'home'), 'a machine that was not confirmed changes nothing');
+  await cli(['machines'], { input: 'y\ny\n' });
   assert.match((await cli(['run', 'test box', 'echo x'])).err, /more than one machine/);
   const byId = await cli(['run', id, win ? 'echo %REACH_HOME%' : 'echo $REACH_HOME']);
   assert.equal(byId.out.trim(), path.join(tmp, 'home'), byId.err);
@@ -349,6 +357,38 @@ step('saved scripts persist on the machine', async () => {
 
 step('a client that was not installed in the background refuses to update itself', async () => {
   await assert.rejects(ctl.call(id, 'update'), /not installed as a background client/);
+});
+
+step('kit does not replace a dashboard without a yes', async () => {
+  const home = path.join(tmp, 'home-kit');
+  const dir = path.join(tmp, 'kit-asks');
+  const target = (win ? 'windows' : 'linux') + '-x64';
+  const file = path.join(dir, 'reach-client-' + target + (win ? '.exe' : ''));
+  fs.mkdirSync(home);
+  fs.mkdirSync(dir);
+  const kit = (input) =>
+    new Promise((done) => {
+      const c = reach(['kit', dir, '--targets', target], 'home-kit', { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      for (const s of [c.stdout, c.stderr]) s.on('data', (d) => (out += d));
+      c.on('close', (code) => done({ code, out }));
+      c.stdin.end(input);
+    });
+  const saved = () => JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
+  // Only client programs in the folder, then only a dashboard on this computer: either is enough to ask.
+  fs.writeFileSync(path.join(home, 'config.json'), '{}');
+  fs.writeFileSync(file, 'mine');
+  for (const input of ['no\n', '', 'y\n']) {
+    const r = await kit(input);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /stays on the old one[\s\S]*Nothing was changed/);
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), 'mine');
+  fs.rmSync(file);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ dpub: pub }));
+  assert.equal((await kit('no\n')).code, 1);
+  assert.equal(saved().dpub, pub, 'still the same dashboard');
+  assert.ok(!('pending' in saved()) && !fs.existsSync(file));
 });
 
 step('a machine joins with a pairing code', async () => {

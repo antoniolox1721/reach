@@ -16,15 +16,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const note = (s) => process.stderr.write(s);
 
 // Asks on the terminal without showing what is typed. Also reads answers from a pipe, one per line.
-function prompter() {
+export function prompter() {
   const silent = new Writable({ write: (_c, _e, cb) => cb() });
   const rl = readline.createInterface({ input: process.stdin, output: silent, terminal: !!process.stdin.isTTY });
   const lines = rl[Symbol.asyncIterator]();
   return {
-    async ask(question) {
+    async ask(question, show = false) {
       note(question);
       const { value, done } = await lines.next();
-      note('\n');
+      note((show && value ? value : '') + '\n');
       if (done) throw new Error('Cancelled.');
       return value.trim();
     },
@@ -71,21 +71,29 @@ async function connect(secret, broker) {
 }
 
 // Anyone who has the address for adding machines can add one under any name. So a name only counts for the machine
-// that had it when "reach login" or "reach machines" last showed it: { id: name }.
+// that had it when the person here said "yes, that one is mine": { id: name }.
 const readKnown = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
 
-async function printMachines(ctl, file) {
+async function printMachines(ctl, file, ask) {
   // Machines answer within a moment; a slow network gets longer before it counts as none.
   for (let i = 0; i < 40 && (i < 12 || !ctl.list.length); i++) await sleep(250);
-  if (!ctl.list.length) return console.log('No machine is online right now.');
+  const list = ctl.list;
+  if (!list.length) return console.log('No machine is online right now.');
   const known = readKnown(file);
-  const first = !Object.keys(known).length;
-  const width = Math.max(...ctl.list.map((m) => m.name.length));
-  for (const m of ctl.list) {
-    const twice = ctl.list.some((o) => o !== m && o.name.toLowerCase() === m.name.toLowerCase());
-    const change = first || known[m.id] === m.name ? '' : known[m.id] ? `  was called ${known[m.id]}` : '  NEW: is this one yours?';
-    console.log(`${m.name.padEnd(width)}  ${m.os.padEnd(7)}  ${m.online ? 'online' : 'offline'}${twice ? '  ' + m.id : ''}${change}`);
-    known[m.id] = m.name;
+  const fresh = list.filter((m) => known[m.id] !== m.name);
+  const width = Math.max(...list.map((m) => m.name.length));
+  for (const m of list) {
+    const twice = list.some((o) => o !== m && o.name.toLowerCase() === m.name.toLowerCase());
+    const change = !fresh.includes(m) ? '' : known[m.id] ? `  NEW NAME, was ${known[m.id]}` : '  NEW';
+    console.log(`${m.name.padEnd(width)}  ${m.os.padEnd(7)}  ${m.online ? 'online' : 'offline'}${twice || change ? '  ' + m.id : ''}${change}`);
+  }
+  if (!fresh.length) return;
+  note('\nAnyone with the address for adding machines can add one, under any name. Only the ones you confirm can be used from here.\n');
+  for (const m of fresh) {
+    // No answer (a script, or Ctrl+C) is not a yes.
+    const answer = await ask(`Is "${m.name}" (${m.os}, ${m.id}) yours? (y/N) `, true).catch(() => null);
+    if (answer === null) break;
+    if (/^(y|yes|s|sim)$/i.test(answer)) known[m.id] = m.name;
   }
   fs.writeFileSync(file + '.tmp', JSON.stringify(known, null, 2), { mode: 0o600 });
   fs.renameSync(file + '.tmp', file);
@@ -95,10 +103,10 @@ async function find(ctl, name, file) {
   const known = readKnown(file);
   // Decided from the machines already shown, before asking who is online, so a newcomer cannot take the name.
   const m = pick(Object.entries(known).map(([id, n]) => ({ id, name: n })), name);
-  if (!m) throw new Error(`"${name}" is not a machine you have seen here yet. Run "reach machines" first.`);
+  if (!m) throw new Error(`"${name}" is not a machine you confirmed as yours. Run "reach machines" first.`);
   for (let i = 0; i < 60; i++, await sleep(250)) {
     const now = ctl.list.find((x) => x.id === m.id && x.online);
-    if (now && now.name !== m.name) throw new Error(`${m.name} is now called ${now.name}. Run "reach machines" to see it, then use the new name.`);
+    if (now && now.name !== m.name) throw new Error(`${m.name} is now called ${now.name}. Run "reach machines" to confirm it, then use the new name.`);
     if (now) return { id: m.id, info: await ctl.info(m.id) };
   }
   throw new Error(`${m.name} is not online.`);
@@ -213,7 +221,8 @@ async function put(ctl, known, file, to) {
 
 // Returns the exit code. vault: the file that keeps the dashboard key, locked with a password.
 export async function remote(cmd, args, vault) {
-  const known = path.join(path.dirname(vault), 'machines.json');
+  // Not "machines.json": 0.6.1 kept machines there that nobody had confirmed.
+  const known = path.join(path.dirname(vault), 'confirmed.json');
   if (cmd === 'logout') {
     fs.rmSync(vault, { force: true });
     fs.rmSync(known, { force: true });
@@ -223,40 +232,42 @@ export async function remote(cmd, args, vault) {
   if ((cmd === 'run' && args.length < 2) || (cmd === 'get' && !args.length) || (cmd === 'put' && args.length !== 2)) throw new Error(USAGE[cmd]);
   if (cmd === 'get') split(args[0], USAGE.get);
   if (cmd === 'put') split(args[1], USAGE.put);
-  let key;
-  if (cmd === 'login') {
-    const p = prompter();
-    try {
-      const { secret, broker } = parseLink(await p.ask('Paste the dashboard key (on the dashboard: Add a machine > Use it from a terminal). It stays hidden: '));
+  let p;
+  const ask = (...a) => (p ??= prompter()).ask(...a);
+  try {
+    let key;
+    if (cmd === 'login') {
+      const { secret, broker } = parseLink(await ask('Paste the dashboard key (on the dashboard: Add a machine > Use it from a terminal). It stays hidden: '));
       if (!secret) throw new Error('That is the address for adding machines. This needs the dashboard key.');
-      const password = await p.ask('Choose a password for it on this computer: ');
+      const password = await ask('Choose a password for it on this computer: ');
       if (password.length < 8) throw new Error('Use a password of at least 8 characters.');
-      if ((await p.ask('The same password again: ')) !== password) throw new Error('The two passwords are not the same.');
+      if ((await ask('The same password again: ')) !== password) throw new Error('The two passwords are not the same.');
       key = { key: secret, broker };
       fs.mkdirSync(path.dirname(vault), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(vault + '.tmp', JSON.stringify(await lockKey(password, key)), { mode: 0o600 });
-      fs.renameSync(vault + '.tmp', vault);
       // Another dashboard has other machines.
       fs.rmSync(known, { force: true });
-    } finally {
-      p.close();
+      fs.writeFileSync(vault + '.tmp', JSON.stringify(await lockKey(password, key)), { mode: 0o600 });
+      fs.renameSync(vault + '.tmp', vault);
+      console.log('Saved. Your machines:');
+    } else {
+      if (!fs.existsSync(vault)) throw new Error('Run "reach login" first: this computer does not have your dashboard key yet.');
+      key = await unlockKey(process.env.REACH_PASSWORD || (await ask('Password: ')), JSON.parse(fs.readFileSync(vault, 'utf8')));
     }
-    console.log('Saved. Your machines:');
-  } else {
-    if (!fs.existsSync(vault)) throw new Error('Run "reach login" first: this computer does not have your dashboard key yet.');
-    let password = process.env.REACH_PASSWORD;
-    if (!password) {
-      const p = prompter();
-      password = await p.ask('Password: ').finally(p.close);
-    }
-    key = await unlockKey(password, JSON.parse(fs.readFileSync(vault, 'utf8')));
+    // From here on what is typed is for the program on the other machine.
+    if (cmd === 'run') p?.close();
+    return await act(cmd, args, key, known, ask);
+  } finally {
+    p?.close();
   }
+}
+
+async function act(cmd, args, key, known, ask) {
   const ctl = await connect(key.key, key.broker);
   try {
     if (cmd === 'run') return await run(ctl, known, args[0], args.slice(1).join(' '));
     if (cmd === 'get') await get(ctl, known, args[0], args[1]);
     else if (cmd === 'put') await put(ctl, known, args[0], args[1]);
-    else await printMachines(ctl, known);
+    else await printMachines(ctl, known, ask);
     return 0;
   } catch (e) {
     throw new Error(clean(e.message));
