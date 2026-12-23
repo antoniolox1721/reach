@@ -15,7 +15,8 @@ if (!globalThis.crypto) globalThis.crypto = nodeCrypto.webcrypto;
 const { Controller, newSecret, publicOf, fleetBase, channelKey, seal, pairOffer, updateCommand, DEFAULT_BROKER } = await import('../docs/core.js');
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reach-test-'));
+// The real path: a Mac's temporary folder is a link, and the program compares where it runs from.
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reach-test-')));
 const work = path.join(tmp, 'work');
 fs.mkdirSync(work);
 const win = process.platform === 'win32';
@@ -77,6 +78,8 @@ const signatureHolds = (installed) => {
   if (!mac) return;
   const v = spawnSync('codesign', ['--verify', '--strict', path.resolve(installed, '../../..')], { encoding: 'utf8' });
   assert.equal(v.status, 0, 'the app signature still holds: ' + v.stderr);
+  const d = spawnSync('codesign', ['-d', '-r-', path.resolve(installed, '../../..')], { encoding: 'utf8' });
+  assert.match(d.stdout + d.stderr, /certificate leaf/, 'signed with the certificate that later versions share');
 };
 
 const secret = await newSecret();
@@ -354,7 +357,7 @@ if (BIN)
   step('join: one command puts a machine on the dashboard in the background (the Mac route)', async () => {
     const sport = PORT + 3;
     const env = { ...process.env, REACH_HOME: path.join(tmp, 'home8'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1' };
-    const sh = (file, args) => new Promise((r) => spawn(file, args, { env, stdio: 'ignore' }).on('close', r));
+    const sh = (file, args) => new Promise((r) => spawn(file, args, { env, stdio: ['ignore', 'ignore', 'inherit'] }).on('close', r));
     const installed = installedIn(path.join(tmp, 'home8'));
     noService('home8');
     try {
@@ -387,7 +390,7 @@ if (BIN)
     });
     await new Promise((r) => releases.listen(sport + 1, '127.0.0.1', r));
     const env = { ...process.env, REACH_HOME: path.join(tmp, 'home9'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: `http://127.0.0.1:${sport + 1}`, REACH_UPDATE_FIRST: '2000', REACH_UPDATE_EVERY: '4000', ...noAccess };
-    const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
+    const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: ['ignore', 'ignore', 'inherit'] }).on('close', r));
     const installed = installedIn(path.join(tmp, 'home9'));
     noService('home9');
     const version = async () => (await ctl.call(online('update box').id, 'info')).r.version;
@@ -495,7 +498,7 @@ if (BIN && !mac)
 const background = async (home, sport, name, extra, fn, broken = false) => {
   const releases = await fakeReleases(sport + 1, broken);
   const env = { ...process.env, REACH_HOME: path.join(tmp, home), REACH_SERVICE_PORT: String(sport), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: releases.url, ...noAccess, ...extra };
-  const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
+  const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: ['ignore', 'ignore', 'inherit'] }).on('close', r));
   const installed = installedIn(path.join(tmp, home));
   noService(home);
   try {

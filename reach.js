@@ -255,7 +255,16 @@ function signApp() {
     } else sec('unlock-keychain', '-p', '', keychain);
   } catch {}
   const sign = (id, extra = []) => spawnSync('codesign', ['--force', '--sign', id, ...extra, '--identifier', 'com.reach.client', APP], { stdio: 'ignore' }).status === 0;
-  return sign(name, ['--keychain', keychain]) || sign('-');
+  // codesign only finds the certificate in a keychain that is on the user's search list, so it is there while signing.
+  const list = spawnSync('security', ['list-keychains', '-d', 'user'], { encoding: 'utf8' });
+  const before = [...String(list.stdout).matchAll(/"(.+)"/g)].map((m) => m[1]);
+  const added = list.status === 0 && !before.includes(keychain);
+  if (added) sec('list-keychains', '-d', 'user', '-s', ...before, keychain);
+  try {
+    return sign(name) || sign('-');
+  } finally {
+    if (added) sec('list-keychains', '-d', 'user', '-s', ...before);
+  }
 }
 
 // Puts the Info.plist in the app and signs it. Call after the program inside it was written or replaced.
