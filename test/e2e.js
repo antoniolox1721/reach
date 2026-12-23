@@ -64,6 +64,14 @@ const noService = (home) => {
   fs.mkdirSync(path.join(tmp, home), { recursive: true });
   fs.writeFileSync(path.join(tmp, home, 'config.json'), JSON.stringify({ autostart: false }));
 };
+// A Mac with Full Disk Access does not update itself, and a test computer may have it. This home folder refuses
+// what a Mac without it would refuse.
+const noAccess = {};
+if (mac) {
+  noAccess.HOME = path.join(tmp, 'machome');
+  fs.mkdirSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), { recursive: true });
+  fs.chmodSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), 0);
+}
 // macOS ties the permissions a program was given to its signature.
 const signatureHolds = (installed) => {
   if (!mac) return;
@@ -181,7 +189,8 @@ if (mac || (!win && spawnSync('script', ['--version']).status === 0))
     await sleep(1000);
     await ctl.call(id, 'stdin', { job: b.r.job }, Buffer.from('\x03'));
     const end = await stopped;
-    assert.equal(end.code, 130);
+    // Apple's "script" reports the bare signal number.
+    assert.equal(end.code, mac ? 2 : 130);
     assert.doesNotMatch(end.text, /not-interrupted/);
     assert.equal((await ctl.call(id, 'jobs')).r.find((j) => j.job === a.r.job).pty, true);
   });
@@ -377,7 +386,7 @@ if (BIN)
       res.writeHead(200).end(tag === '9.9.9' ? next : fs.readFileSync(BIN));
     });
     await new Promise((r) => releases.listen(sport + 1, '127.0.0.1', r));
-    const env = { ...process.env, REACH_HOME: path.join(tmp, 'home9'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: `http://127.0.0.1:${sport + 1}`, REACH_UPDATE_FIRST: '2000', REACH_UPDATE_EVERY: '4000' };
+    const env = { ...process.env, REACH_HOME: path.join(tmp, 'home9'), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: `http://127.0.0.1:${sport + 1}`, REACH_UPDATE_FIRST: '2000', REACH_UPDATE_EVERY: '4000', ...noAccess };
     const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
     const installed = installedIn(path.join(tmp, 'home9'));
     noService('home9');
@@ -485,7 +494,7 @@ if (BIN && !mac)
 // Starts a background client through "join" with its own service port, and stops it again afterwards.
 const background = async (home, sport, name, extra, fn, broken = false) => {
   const releases = await fakeReleases(sport + 1, broken);
-  const env = { ...process.env, REACH_HOME: path.join(tmp, home), REACH_SERVICE_PORT: String(sport), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: releases.url, ...extra };
+  const env = { ...process.env, REACH_HOME: path.join(tmp, home), REACH_SERVICE_PORT: String(sport), REACH_RUN_NAME: 'reach-selftest', REACH_NO_TRAY: '1', REACH_RELEASES: releases.url, ...noAccess, ...extra };
   const sh = (f, args) => new Promise((r) => spawn(f, args, { env, stdio: 'ignore' }).on('close', r));
   const installed = installedIn(path.join(tmp, home));
   noService(home);
@@ -647,6 +656,7 @@ try {
   ctl?.stop();
   for (const c of children) c.kill();
   await sleep(500);
+  if (mac) fs.chmodSync(path.join(noAccess.HOME, 'Library', 'Application Support', 'com.apple.TCC'), 0o700);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 console.log(failed ? '\nFAILED' : '\nall passed');
