@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import mqtt from 'mqtt';
 import qrcode from 'qrcode-terminal';
 import { Link, seal, unseal, channelKey, fleetBase, agentIdOf, newSecret, publicOf, checkPublic, checkBroker, newPairCode, pairWait, randId, b64u, newer, CHUNK, DEFAULT_BROKER } from './docs/core.js';
+import { REMOTE, remote } from './remote.js';
 
 if (!globalThis.crypto) globalThis.crypto = nodeCrypto.webcrypto;
 
@@ -98,6 +99,13 @@ client programs. A client program only puts its machine on your dashboard.
   reach pair            show a one-time code to add this machine to a dashboard, then stay online
   reach client          stay online without opening the dashboard (after this machine was added)
   reach name <name>     rename this machine
+
+From your own terminal, after "reach login" (asks once for your dashboard key):
+  reach machines                        list the machines on your dashboard
+  reach run "<machine>" "<command>"     run a command there and show its output here
+  reach get "<machine>:<file>" [here]   copy a file from there to this computer
+  reach put <file> "<machine>:<place>"  copy a file from this computer to there
+  reach logout                          forget the dashboard key on this computer
 
   --name <name>         name for this machine (saved)
   --broker <wss url>    use your own MQTT-over-WebSocket relay (saved)
@@ -1188,6 +1196,12 @@ async function fetchUpdate(stamp, skip) {
 // ---------- cli ----------
 
 async function main() {
+  // What follows these is for the other machine, so it is not read as options here.
+  const [first, ...others] = process.argv.slice(2);
+  if (REMOTE.includes(first)) {
+    const code = await remote(first, others, path.join(HOME_DIR, 'dashboard.json'));
+    return process.stdout.write('', () => process.exit(code));
+  }
   const { flags, rest } = parseArgs(process.argv.slice(2));
   const cmd = rest[0] || 'up';
   if (flags.help || cmd === 'help') return console.log(HELP);

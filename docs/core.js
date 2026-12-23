@@ -68,6 +68,30 @@ export function updateCommand(target, pub, broker, base = RELEASES) {
   return `sh -c 'trap "" TERM HUP; cd "\${TMPDIR:-/tmp}" && h="\${REACH_HOME:-$HOME/.reach}" && d="$h/${target.startsWith('macos') ? 'Reach.app/Contents/MacOS' : 'bin'}" && (curl -fsSL ${base}reach-dashboard-${target} -o reach-setup && chmod +x reach-setup && { cp -f "$d/reach" "$h/reach.prev" 2>/dev/null; ${join} || ${back}; }; rm -f reach-setup "$h/reach.prev") > reach-update.log 2>&1 < /dev/null & echo "Updating reach in the background. This machine comes back on the dashboard in a moment."'`;
 }
 
+// ---------- password lock: the dashboard key is only ever stored encrypted with a password ----------
+
+async function passwordKey(password, salt, iterations) {
+  const base = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+export async function lockKey(password, value) {
+  const iter = 600000;
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await passwordKey(password, salt, iter), te.encode(JSON.stringify(value))));
+  return { v: 1, iter, salt: b64u.enc(salt), iv: b64u.enc(iv), ct: b64u.enc(ct) };
+}
+
+export async function unlockKey(password, v) {
+  const k = await passwordKey(password, b64u.dec(v.salt), v.iter);
+  try {
+    return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64u.dec(v.iv) }, k, b64u.dec(v.ct))));
+  } catch {
+    throw new Error('Wrong password.');
+  }
+}
+
 // ---------- identities ----------
 
 // A secret is d || x || y of a P-256 key (96 bytes); the matching public address is 0x04 || x || y (65 bytes).
