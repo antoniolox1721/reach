@@ -3,7 +3,7 @@ on: { push: { branches: ['mac-check-*'] } }
 permissions: { contents: read }
 jobs:
   mac:
-    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-15] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -25,3 +25,38 @@ jobs:
           r=0; for x in $p $z $s $n $l; do wait $x || r=1; done
           node build.mjs --smoke > smoke.log 2>&1 || r=1
           for f in oldbuild build zsh bash bin live smoke; do echo "##### $f"; cat $f.log; done; exit $r
+  cross:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: node build.mjs
+      - run: node build.mjs --smoke
+      - name: Build for Apple Silicon
+        if: runner.os == 'macOS'
+        run: |
+          v=$(node -p process.version); f=node-$v-darwin-arm64
+          curl -fsSLO https://nodejs.org/dist/$v/$f.tar.gz
+          curl -fsSL https://nodejs.org/dist/$v/SHASUMS256.txt | grep " $f.tar.gz$" | shasum -a 256 -c -
+          tar -xzf $f.tar.gz $f/bin/node
+          rm dist/reach-dashboard-*
+          node build.mjs --node $f/bin/node --arch arm64
+          codesign --verify --strict dist/reach-dashboard-macos-arm64
+          lipo -archs dist/reach-dashboard-macos-arm64 | grep -x arm64
+      - uses: actions/upload-artifact@v4
+        with: { name: arm64, path: dist/reach-dashboard-macos-arm64 }
+  arm:
+    needs: cross
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with: { name: arm64, path: dist }
+      - run: chmod +x dist/reach-dashboard-macos-arm64 && node build.mjs --smoke

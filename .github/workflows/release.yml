@@ -41,7 +41,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-15]
+        # Apple Silicon runners are often not available, so its program is put together on an Intel Mac.
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +55,17 @@ jobs:
       - run: npm ci
       - run: node build.mjs
       - run: node build.mjs --smoke
+      - name: Build for Apple Silicon
+        if: runner.os == 'macOS'
+        run: |
+          v=$(node -p process.version); f=node-$v-darwin-arm64
+          curl -fsSLO https://nodejs.org/dist/$v/$f.tar.gz
+          curl -fsSL https://nodejs.org/dist/$v/SHASUMS256.txt | grep " $f.tar.gz$" | shasum -a 256 -c -
+          tar -xzf $f.tar.gz $f/bin/node
+          rm dist/reach-dashboard-*
+          node build.mjs --node $f/bin/node --arch arm64
+          codesign --verify --strict dist/reach-dashboard-macos-arm64
+          lipo -archs dist/reach-dashboard-macos-arm64 | grep -x arm64
       - name: Attach to release
         shell: bash
         env:
