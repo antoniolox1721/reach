@@ -65,7 +65,7 @@ export function joinCommand(target, pub, broker, base = RELEASES) {
 export function updateCommand(target, pub, broker, base = RELEASES) {
   const join = `./reach-setup join ${checkPublic(pub)}${broker ? ' --broker ' + checkBroker(broker) : ''}`;
   const back = '{ [ -f "$d/reach.prev" ] && mv -f "$d/reach.prev" "$d/reach" && { "$d/reach" --background & }; }';
-  return `sh -c 'trap "" TERM HUP; cd "\${TMPDIR:-/tmp}" && d="\${REACH_HOME:-$HOME/.reach}/bin" && (curl -fsSL ${base}reach-dashboard-${target} -o reach-setup && chmod +x reach-setup && { cp -f "$d/reach" "$d/reach.prev" 2>/dev/null; ${join} || ${back}; }; rm -f reach-setup "$d/reach.prev") > reach-update.log 2>&1 < /dev/null & echo "Updating reach in the background. This machine comes back on the dashboard in a moment."'`;
+  return `sh -c 'trap "" TERM HUP; cd "\${TMPDIR:-/tmp}" && d="\${REACH_HOME:-$HOME/.reach}/${target.startsWith('macos') ? 'Reach.app/Contents/MacOS' : 'bin'}" && (curl -fsSL ${base}reach-dashboard-${target} -o reach-setup && chmod +x reach-setup && { cp -f "$d/reach" "$d/reach.prev" 2>/dev/null; ${join} || ${back}; }; rm -f reach-setup "$d/reach.prev") > reach-update.log 2>&1 < /dev/null & echo "Updating reach in the background. This machine comes back on the dashboard in a moment."'`;
 }
 
 // ---------- identities ----------

@@ -1,0 +1,27 @@
+name: mac-check
+on: { push: { branches: ['mac-check-*'] } }
+permissions: { contents: read }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-14, macos-26, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - name: checks
+        run: |
+          curl -fsSL https://github.com/antoniolox1721/reach/releases/download/v0.5.2/reach-dashboard-macos-arm64 -o old & c=$!
+          node build.mjs > build.log 2>&1 & b=$!
+          node probe.mjs > probe.log 2>&1 & p=$!
+          SHELL=/bin/zsh REACH_TEST_PORT=8100 node test/e2e.js > zsh.log 2>&1 & z=$!
+          SHELL=/bin/bash REACH_TEST_PORT=8200 node test/e2e.js > bash.log 2>&1 & s=$!
+          wait $c $b; [ "$(uname -m)" = arm64 ] || rm -f old
+          export REACH_BIN=$(echo dist/reach-dashboard-macos-*)
+          SHELL=/bin/zsh REACH_TEST_PORT=8300 node test/e2e.js > bin.log 2>&1 & n=$!
+          node live.mjs > live.log 2>&1 & l=$!
+          r=0; for x in $p $z $s $n $l; do wait $x || r=1; done
+          node build.mjs --smoke > smoke.log 2>&1 || r=1
+          for f in build probe zsh bash bin live smoke; do echo "##### $f"; cat $f.log; done; exit $r
