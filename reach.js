@@ -30,6 +30,9 @@ const CONFIG = path.join(HOME_DIR, 'config.json');
 const MAC = process.platform === 'darwin';
 const APP = path.join(HOME_DIR, 'Reach.app');
 const INSTALLED = MAC ? path.join(APP, 'Contents', 'MacOS', 'reach') : path.join(HOME_DIR, 'bin', process.platform === 'win32' ? 'reach.exe' : 'reach');
+// The program an update replaced is kept next to the new one, but never inside a Mac's app: it would be signed as a
+// part of it, and removing it later would break the signature.
+const SPARE = MAC ? path.join(HOME_DIR, 'reach') : INSTALLED;
 const AGENT_LABEL = `com.${process.env.REACH_RUN_NAME || 'reach'}.client`;
 const RUN_NAME = process.env.REACH_RUN_NAME || 'reach';
 const REPO = process.env.REACH_RELEASES || 'https://github.com/antoniolox1721/reach/releases';
@@ -1169,7 +1172,7 @@ async function fetchUpdate(stamp, skip) {
     return null;
   }
   // A running program can be renamed but not overwritten.
-  const old = INSTALLED + '.old';
+  const old = SPARE + '.old';
   fs.rmSync(old, { force: true });
   fs.renameSync(INSTALLED, old);
   try {
@@ -1294,6 +1297,11 @@ async function main() {
       spawn(INSTALLED, ['--background', '--port', String(servicePort)], { detached: true, stdio: 'ignore' }).unref();
       process.exit(0);
     }
+    // Versions up to 0.5.2 left the replaced program inside the app when they updated to this one.
+    if (fs.existsSync(INSTALLED + '.old')) {
+      fs.rmSync(INSTALLED + '.old', { force: true });
+      prepareApp();
+    }
     // Started some other way than by the startup service (an update does): hand over to it, so that macOS
     // sees the app started the way it will be after a restart.
     if (process.env.XPC_SERVICE_NAME !== AGENT_LABEL && cfg.autostart !== false && hasAutostart() && startLaunchAgent()) process.exit(0);
@@ -1356,7 +1364,7 @@ async function main() {
     const server = await serveDashboard(cfg, servicePort, state);
     if (MAC && cfg.macPerms === 'ask' && process.env.XPC_SERVICE_NAME === AGENT_LABEL) setTimeout(() => askMacPermissions(cfg).catch(() => {}), 3000);
     if (PACKED && path.resolve(process.execPath) === INSTALLED) {
-      for (const left of ['.old', '.bad']) fs.rm(INSTALLED + left, { force: true }, () => {});
+      for (const left of ['.old', '.bad']) fs.rm(SPARE + left, { force: true }, () => {});
       const start = () => spawn(INSTALLED, ['--background', '--port', String(servicePort)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
       let updating = false;
       // Set once the new program is in place: a later check then only restarts. Fetching again would move the
@@ -1385,9 +1393,9 @@ async function main() {
           if (!up) {
             cfg.badUpdate = staged;
             saveConfig(cfg);
-            fs.rmSync(INSTALLED + '.bad', { force: true });
-            fs.renameSync(INSTALLED, INSTALLED + '.bad');
-            fs.renameSync(INSTALLED + '.old', INSTALLED);
+            fs.rmSync(SPARE + '.bad', { force: true });
+            fs.renameSync(INSTALLED, SPARE + '.bad');
+            fs.renameSync(SPARE + '.old', INSTALLED);
             prepareApp();
             start();
           }

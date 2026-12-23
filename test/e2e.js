@@ -405,6 +405,7 @@ if (BIN)
       tag = '9.9.9';
       await until(async () => (await version().catch(() => '')) === '9.9.9', 'the client runs the new version', 60000);
       assert.equal(online('update box').id, box, 'it is still the same machine');
+      signatureHolds(installed);
       const { r } = await ctl.call(box, 'exec', { cmd: 'echo after-update', cwd: work });
       assert.match((await collect(r.job, box)).text, /after-update/);
       assert.equal(await sh(installed, ['autoupdate', 'off', '--port', String(sport)]), 0);
@@ -554,7 +555,7 @@ if (BIN && !win)
         await collect(r.job, box);
         await until(() => releases.served === 1, 'the release was downloaded');
         // The new program stops the old client, fails to start, and the old one is put back and started.
-        await until(async () => (await fetch(`http://127.0.0.1:${sport}/api/ping`).then((x) => x.json(), () => null))?.reach === currentVersion && !fs.existsSync(installed + '.prev'), 'the previous program runs again', 90000);
+        await until(async () => (await fetch(`http://127.0.0.1:${sport}/api/ping`).then((x) => x.json(), () => null))?.reach === currentVersion && !fs.existsSync(path.join(tmp, 'home14', 'reach.prev')), 'the previous program runs again', 90000);
         await until(async () => (await version().catch(() => '')) === currentVersion, 'it answers on the dashboard', 30000);
       },
       true

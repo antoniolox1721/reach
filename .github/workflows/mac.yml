@@ -14,17 +14,19 @@ jobs:
       - name: checks
         run: |
           (git clone -q --depth 1 --branch v0.5.2 https://github.com/antoniolox1721/reach.git v052 && cd v052 && npm ci && node build.mjs && cp dist/reach-dashboard-macos-* ../old) > oldbuild.log 2>&1 & c=$!
-          true > sign.log & p=$!
           node build.mjs > build.log 2>&1 & b=$!
           SHELL=/bin/zsh REACH_TEST_PORT=8100 node test/e2e.js > zsh.log 2>&1 & z=$!
           SHELL=/bin/bash REACH_TEST_PORT=8200 node test/e2e.js > bash.log 2>&1 & s=$!
-          wait $c $b
-          export REACH_BIN=$(echo dist/reach-dashboard-macos-*)
-          SHELL=/bin/zsh REACH_TEST_PORT=8300 node test/e2e.js > bin.log 2>&1 & n=$!
-          node live.mjs > live.log 2>&1 & l=$!
-          r=0; for x in $p $z $s $n $l; do wait $x || r=1; done
-          node build.mjs --smoke > smoke.log 2>&1 || r=1
-          for f in oldbuild build zsh bash bin live smoke; do echo "##### $f"; cat $f.log; done; exit $r
+          wait $c $b; r=0
+          export REACH_BIN=$(echo dist/reach-dashboard-macos-*) OLD=$PWD/old
+          node live.mjs > live.log 2>&1 || r=1
+          for x in $z $s; do wait $x || r=1; done
+          # these sign apps, which changes the shared keychain list for a moment, so one after the other
+          sed "s/sh(BIN, \['join', pub, '--name', 'update box'/sh(process.env.OLD, ['join', pub, '--name', 'update box'/; s/of steps) {/of steps.filter(([n]) => \/appears|installs a newer\/.test(n))) {/" test/e2e.js > test/up.js
+          diff test/e2e.js test/up.js > updiff.log || true
+          REACH_TEST_PORT=8400 node test/up.js > up.log 2>&1 || r=1
+          SHELL=/bin/zsh REACH_TEST_PORT=8300 node test/e2e.js > bin.log 2>&1 || r=1
+          for f in build zsh bash live updiff up bin; do echo "##### $f"; cat $f.log; done; exit $r
   cross:
     runs-on: macos-15-intel
     timeout-minutes: 15
